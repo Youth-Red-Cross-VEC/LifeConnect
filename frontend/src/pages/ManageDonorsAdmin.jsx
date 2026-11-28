@@ -1,15 +1,24 @@
+import TableScroll from "../components/TableScroll";
 import { useState } from "react";
 import AdminBase from "./AdminBase";
+import { useNavigate } from "react-router-dom";
+import { usePagedData } from "../hooks/usePagedData";
+import { api } from "../services/api";
+import AsyncState from "../components/AsyncState";
+import AdminPagination from "../components/AdminPagination";
 
 const BLOOD_GROUPS = ["", "A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"];
 
-export default function ManageDonorsAdmin({ donors = [], onSearch, onModifyDonor }) {
+export default function ManageDonorsAdmin() {
+  const list = usePagedData(api.getDonors);
+  const donors = list.data.items;
+  const navigate = useNavigate();
   const [searchName, setSearchName] = useState("");
   const [searchBloodGroup, setSearchBloodGroup] = useState("");
 
   const handleSearch = (e) => {
     e.preventDefault();
-    onSearch?.({ name: searchName, blood_group: searchBloodGroup });
+    list.search({ ...(searchName.trim() ? { search: searchName.trim() } : {}), ...(searchBloodGroup ? { blood_group: searchBloodGroup } : {}) });
   };
 
   return (
@@ -96,20 +105,7 @@ export default function ManageDonorsAdmin({ donors = [], onSearch, onModifyDonor
 
         .modify-btn:hover { background-color: #0056b3; }
 
-        @media (max-width: 768px) {
-          .donors-table,
-          .donors-table thead,
-          .donors-table tbody,
-          .donors-table th,
-          .donors-table td,
-          .donors-table tr { display: block; }
 
-          .donors-table th { text-align: right; }
-          .donors-table td {
-            text-align: left;
-            border-bottom: 1px solid #ccc;
-          }
-        }
       `}</style>
 
       <div className="manage-donors-container">
@@ -123,6 +119,7 @@ export default function ManageDonorsAdmin({ donors = [], onSearch, onModifyDonor
             id="name"
             name="name"
             placeholder="Enter donor name"
+            maxLength={100}
             value={searchName}
             onChange={(e) => setSearchName(e.target.value)}
           />
@@ -143,6 +140,8 @@ export default function ManageDonorsAdmin({ donors = [], onSearch, onModifyDonor
         </form>
 
         {/* Donors Table */}
+        <AsyncState isLoading={list.isLoading} error={list.error} onRetry={list.reload} skeleton="table" isEmpty={donors.length === 0} emptyText="No donors match these filters.">
+        <TableScroll label="Donor records table">
         <table className="donors-table">
           <thead>
             <tr>
@@ -168,7 +167,7 @@ export default function ManageDonorsAdmin({ donors = [], onSearch, onModifyDonor
                   <button
                     className="modify-btn"
                     type="button"
-                    onClick={() => onModifyDonor?.(donor.id)}
+                    onClick={() => navigate(`/admin/donors/manage?id=${encodeURIComponent(donor.id)}`)}
                   >
                     Modify Donor
                   </button>
@@ -177,40 +176,11 @@ export default function ManageDonorsAdmin({ donors = [], onSearch, onModifyDonor
             ))}
           </tbody>
         </table>
+        </TableScroll>
+        </AsyncState>
+        <AdminPagination {...list} />
       </div>
 
-      {/*
-        ======================================================
-        BACKEND CALL STRUCTURE — Manage Donors Admin
-        ======================================================
-
-        ENDPOINTS
-        ---------
-        GET /admin/donors                        → list all donors
-        GET /admin/donors?name=...&blood_group=  → filtered search
-
-        AUTH
-        ----
-        Admin session / JWT required
-
-        RESPONSE (example)
-        ------------------
-        {
-          donors: [
-            { id, name, email, blood_group, active_status }
-          ]
-        }
-
-        FRONTEND RESPONSIBILITY
-        -----------------------
-        - Search/filter by name or blood group
-        - "Modify Donor" navigates to ManageEachDonorAdmin with donor_id
-
-        ERROR CASES
-        -----------
-        - 401 → redirect to /admin/login
-        - 500 → server error
-      */}
     </AdminBase>
   );
 }

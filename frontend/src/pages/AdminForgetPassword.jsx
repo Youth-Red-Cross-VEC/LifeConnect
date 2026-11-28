@@ -1,39 +1,43 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useLocation, useNavigate, useOutletContext } from "react-router-dom";
 import { api } from "../services/api";
+import { connectionErrorText, errorText } from "../services/errors";
 
 const AdminForgetPassword = () => {
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const submitting = useRef(false);
   const navigate = useNavigate();
   const { state } = useLocation();
   const { setReset } = useOutletContext();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting.current) return;
     setError("");
     setReset(null);
+    submitting.current = true;
     setIsLoading(true);
     try {
       const address = email.trim();
       const res = await api.adminForgotPassword({ email: address });
-      if (res?.message) {
+      if (typeof res?.message === "string" && res.message && !res.detail && !res.error) {
         setReset({ email: address });
         navigate("/admin/otp-verification");
       } else {
-        const detail = res?.detail ?? res?.error;
-        setError(typeof detail === "string" ? detail : "Unable to request a code. Check your email address and try again.");
+        setError(errorText(res, "Unable to request a code. Check your email address and try again."));
       }
-    } catch {
-      setError("Server error. Try again.");
+    } catch (error) {
+      setError(connectionErrorText(error, "Could not request a code. Check your connection and try again."));
     } finally {
+      submitting.current = false;
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="center" style={{ minHeight: "100vh" }}>
+    <main id="main-content" tabIndex={-1} className="center" style={{ minHeight: "100vh" }}>
       <div className="card narrow" style={{ maxWidth: "420px", width: "100%" }}>
         <h2 className="title" style={{ color: "#bf0001", textAlign: "center" }}>
           Forgot Password
@@ -54,6 +58,8 @@ const AdminForgetPassword = () => {
             <span>Email Address</span>
             <input
               type="email"
+              autoComplete="email"
+              maxLength={100}
               id="admin-fp-email"
               name="email"
               value={email}
@@ -77,7 +83,7 @@ const AdminForgetPassword = () => {
           <a href="/admin/login">Back to Login</a>
         </div>
       </div>
-    </div>
+    </main>
   );
 };
 

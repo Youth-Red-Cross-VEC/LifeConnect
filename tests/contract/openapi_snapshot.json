@@ -870,6 +870,7 @@
     "DonorResponse": {
       "active_status": "boolean",
       "address": "AddressDetailsResponse|null?",
+      "availability_paused": "boolean",
       "blood_group": "string",
       "created_at": "string",
       "email": "string",

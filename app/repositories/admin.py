@@ -96,7 +96,7 @@ class AdminRepository:
         total = count_result.scalar()
 
         # Paginated
-        query = query.offset(offset).limit(limit).order_by(AdminDetails.created_at.desc())
+        query = query.offset(offset).limit(limit).order_by(AdminDetails.created_at.desc(), AdminDetails.id.asc())
         result = await self.session.execute(query)
         admins = list(result.scalars().all())
 

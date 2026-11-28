@@ -1,63 +1,40 @@
-import { errorText } from "../services/requests";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import AdminBase from "./AdminBase";
-import AsyncState from "../components/AsyncState";
-import { useApiData } from "../hooks/useApiData";
+import RequestsTable from "../components/RequestsTable";
+import RequestPagination from "../components/RequestPagination";
+import { useRequestList } from "../hooks/useRequestList";
 import { api } from "../services/api";
-import { removeRequestById } from "../services/requests";
-import { unwrapList } from "../services/unwrap";
-
-const loadPending = async () =>
-    unwrapList(await api.getPendingRequests(), "Failed to load requests.");
+import { errorText } from "../services/requests";
 
 export default function NewRequestsAdmin() {
-    const {
-        data: requests,
-        setData: setRequests,
-        isLoading,
-        error,
-    } = useApiData(loadPending, {
-        initial: [],
-        errorMessage: "Server error. Could not load pending requests.",
-    });
-    const [openId, setOpenId] = useState(null);
-    const [actionMsg, setActionMsg] = useState("");
+  const list = useRequestList(api.getPendingRequests);
+  const [message, setMessage] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
 
-    const toggleDetails = (id) =>
-        setOpenId((prev) => (prev === id ? null : id));
+  const act = async (requestId, approve) => {
+    if (inFlight.current) return;
+    if (!window.confirm(approve ? "Approve this request and queue matching donor notifications?" : "Decline this request? This decision cannot be undone here.")) return;
+    inFlight.current = true;
+    setBusy(true); setMessage(""); setActionError("");
+    try {
+      const result = await (approve ? api.approveRequest(requestId) : api.declineRequest(requestId));
+      if (typeof result?.message === "string" && result.message && !result.detail && !result.error) {
+        setMessage(result.message);
+        list.refreshAfterRemoval();
+      } else {
+        setActionError(errorText(result, "Unable to update the request. Reload the list before retrying."));
+      }
+    } catch {
+      setActionError("Could not confirm the update. Reload the list before retrying.");
+    } finally {
+      inFlight.current = false; setBusy(false);
+    }
+  };
 
-    const handleApprove = async (requestId) => {
-        setActionMsg("");
-        try {
-            const res = await api.approveRequest(requestId);
-            if (res && (res.message || !res.detail)) {
-                setActionMsg(`✅ Request ${requestId} approved. Donors notified.`);
-                setRequests((prev) => removeRequestById(prev, requestId));
-            } else {
-                setActionMsg(`❌ ${errorText(res, "Failed to approve request.")}`);
-            }
-        } catch {
-            setActionMsg("❌ Server error during approval.");
-        }
-    };
-
-    const handleDecline = async (requestId) => {
-        setActionMsg("");
-        try {
-            const res = await api.declineRequest(requestId);
-            if (res && (res.message || !res.detail)) {
-                setActionMsg(`Request ${requestId} declined.`);
-                setRequests((prev) => removeRequestById(prev, requestId));
-            } else {
-                setActionMsg(`❌ ${errorText(res, "Failed to decline request.")}`);
-            }
-        } catch {
-            setActionMsg("❌ Server error during decline.");
-        }
-    };
-
-    return (
-        <AdminBase active="new-requests">
+  return (
+    <AdminBase active="new-requests">
             <style>{`
         .new-requests-main {
           padding: 20px;
@@ -145,154 +122,19 @@ export default function NewRequestsAdmin() {
 
         .action-buttons { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
       `}</style>
-
-            <main className="new-requests-main">
-                <h1>New Blood Requests</h1>
-                {actionMsg && (
-                    <p style={{ textAlign: "center", color: actionMsg.startsWith("❌") ? "#c82333" : "#28a745", marginBottom: "12px" }}>
-                        {actionMsg}
-                    </p>
-                )}
-                <AsyncState
-                    isLoading={isLoading}
-                    error={error}
-                    isEmpty={requests.length === 0}
-                    loadingText="Loading requests..."
-                    emptyText="No pending requests."
-                >
-                <table className="new-requests-table">
-                    <thead>
-                        <tr>
-                            <th>Patient Name</th>
-                            <th>Blood Group</th>
-                            <th>Hospital Name</th>
-                            <th>Contact Number</th>
-                            <th>Status</th>
-                            <th>Action</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {requests.map((request) => {
-                            const rid = request.request_id || request.id;
-                            const isOpen = openId === rid;
-                            return (
-                                <FragmentRow key={rid}>
-                                    <tr>
-                                        <td>{request.patient_name}</td>
-                                        <td>{request.blood_group}</td>
-                                        <td>{request.hospital_name}</td>
-                                        <td>{request.contact_number}</td>
-                                        <td>{request.status}</td>
-                                        <td>
-                                            <button
-                                                className="view-btn"
-                                                type="button"
-                                                onClick={() => toggleDetails(rid)}
-                                            >
-                                                View Request
-                                            </button>
-                                        </td>
-                                    </tr>
-
-                                    <tr className={`details-row ${isOpen ? "open" : ""}`} id={`details${rid}`}>
-                                        <td colSpan={6}>
-                                            <table className="details-inner-table">
-                                                <tbody>
-                                                    {[
-                                                        ["Request ID", rid],
-                                                        ["Patient Name", request.patient_name],
-                                                        ["Patient Age", request.patient_age],
-                                                        ["Blood Group", request.blood_group],
-                                                        ["Units Required", request.units_required],
-                                                        ["Hospital Name", request.hospital_name],
-                                                        ["Hospital Address", request.hospital_address],
-
-                                                        ["Hospital ID", request.hospital_id],
-                                                        ["Status", request.status],
-                                                        ["Due Date", request.due_date],
-                                                        ["Contact Number", request.contact_number],
-                                                        ["Attendant Name", request.attendant_name],
-                                                        ["Request Reason", request.request_reason],
-                                                        ["Available Active Donors", request.active_donor_count],
-                                                    ].map(([label, value]) => (
-                                                        <tr key={label}>
-                                                            <td><strong>{label}:</strong></td>
-                                                            <td>{value}</td>
-                                                        </tr>
-                                                    ))}
-                                                </tbody>
-                                            </table>
-
-                                            <div className="action-buttons">
-                                                <button
-                                                    className="approve-btn"
-                                                    type="button"
-                                                    onClick={() => handleApprove(rid)}
-                                                >
-                                                    Approve &amp; Notify Donors
-                                                </button>
-                                                <button
-                                                    className="decline-btn"
-                                                    type="button"
-                                                    onClick={() => handleDecline(rid)}
-                                                >
-                                                    Decline Request
-                                                </button>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                </FragmentRow>
-                            );
-                        })}
-                    </tbody>
-                </table>
-                </AsyncState>
-            </main>
-
-            {/*
-        ======================================================
-        BACKEND CALL STRUCTURE — New Requests Admin
-        ======================================================
-
-        ENDPOINTS
-        ---------
-        GET  /admin/requests/new           → list new/pending requests
-        POST /SendEmailToDonors            → approve and send emails to donors
-        POST /decline_request              → decline a blood request
-
-        AUTH
-        ----
-        Admin session / JWT required
-
-        REQUEST (POST /SendEmailToDonors)
-        ---------------------------------
-        {
-          request_id, blood_group, patient_name,
-          hospital_name, hospital_address, contact_number,
-          due_date, attendant_name, units_required,
-          request_reason, patient_age
-        }
-
-        REQUEST (POST /decline_request)
-        --------------------------------
-        { request_id: string }
-
-        FRONTEND RESPONSIBILITY
-        -----------------------
-        - Toggle details row per request
-        - Two-step approval: first "Approve Request" reveals "Send Requests" button
-        - "Decline Request" calls decline endpoint directly
-
-        ERROR CASES
-        -----------
-        - 401 → redirect to /admin/login
-        - 400 → bad request
-        - 500 → server error
-      */}
-        </AdminBase>
-    );
-}
-
-function FragmentRow({ children }) {
-    return <>{children}</>;
+      <section className="new-requests-main">
+        <h1>New Blood Requests</h1>
+        {busy && <p role="status">Updating request...</p>}
+        {message && <p role="status">{message}</p>}
+        {actionError && <div role="alert">{actionError} <button type="button" disabled={busy} onClick={list.reload}>Reload requests</button></div>}
+        <RequestsTable requests={list.data} isLoading={list.isLoading} error={list.error} onRetry={list.reload}
+          tableClass="new-requests-table" emptyText="No pending requests." actionsBusy={busy}
+          renderExtra={request => <div className="action-buttons">
+            <button className="approve-btn" type="button" disabled={busy || list.isLoading} onClick={() => act(request.id, true)}>Approve &amp; Notify Donors</button>
+            <button className="decline-btn" type="button" disabled={busy || list.isLoading} onClick={() => act(request.id, false)}>Decline Request</button>
+          </div>} />
+        <RequestPagination {...list} isLoading={list.isLoading || busy} />
+      </section>
+    </AdminBase>
+  );
 }

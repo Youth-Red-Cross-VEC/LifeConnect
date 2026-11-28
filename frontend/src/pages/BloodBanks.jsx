@@ -1,28 +1,30 @@
+import TableScroll from "../components/TableScroll";
 import { useState } from "react";
 import AsyncState from "../components/AsyncState";
 import { useApiData } from "../hooks/useApiData";
 import { api } from "../services/api";
 import { unwrapList } from "../services/unwrap";
-import { safeHttpUrl } from "../services/safeUrl.js";
+import { errorText } from "../services/errors";
 
 // The endpoint is paginated ({ items, total, ... }); 200 is its maximum page size.
-const loadBloodBanks = async () => {
-  const res = await api.getBloodBanks({ page_size: 200 });
-  return unwrapList(res?.items, res?.detail || "Failed to load blood bank data.");
+const loadBloodBanks = async (signal) => {
+  const res = await api.getBloodBanks({ page_size: 200 }, signal);
+  return { items: unwrapList(res?.items, errorText(res, "Failed to load blood bank data.")), total: res.total };
 };
 
 export default function BloodBanks() {
-  const { data: hospitals, isLoading, error } = useApiData(loadBloodBanks, {
-    initial: [],
+  const { data, isLoading, error, reload } = useApiData(loadBloodBanks, {
+    initial: { items: [], total: 0 },
     errorMessage: "Error connecting to server.",
   });
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortField, setSortField] = useState("NAME");
+  const [sortField, setSortField] = useState("hospital_name");
   const [sortOrder, setSortOrder] = useState("asc");
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
 
   const handleSort = (field) => {
+    setCurrentPage(1);
     if (sortField === field) {
       setSortOrder(sortOrder === "asc" ? "desc" : "asc");
     } else {
@@ -32,14 +34,10 @@ export default function BloodBanks() {
   };
 
   // Filter hospitals based on search query
-  const filteredHospitals = hospitals.filter((h) => {
-    const query = searchQuery.toLowerCase();
-    return (
-      (h.NAME || "").toLowerCase().includes(query) ||
-      (h.ADDRESS || "").toLowerCase().includes(query) ||
-      (h["Contact Number"] || "").toString().toLowerCase().includes(query)
-    );
-  });
+  const query = searchQuery.trim().toLowerCase();
+  const filteredHospitals = data.items.filter(hospital =>
+    [hospital.hospital_name, hospital.hospital_address, hospital.city, hospital.pincode]
+      .some(value => (value || "").toLowerCase().includes(query)));
 
   // Sort filtered hospitals
   const sortedHospitals = [...filteredHospitals].sort((a, b) => {
@@ -62,7 +60,7 @@ export default function BloodBanks() {
   );
 
   return (
-    <div className="blood-banks-wrapper">
+    <main id="main-content" tabIndex={-1} className="blood-banks-wrapper">
       <style>{`
         .blood-banks-wrapper {
           font-family: Arial, sans-serif;
@@ -283,16 +281,18 @@ export default function BloodBanks() {
       {/* Page Title */}
       <div className="page-title">BloodBanks</div>
 
-      <AsyncState isLoading={isLoading} error={error} loadingText="Loading Blood Bank Details...">
+      <AsyncState isLoading={isLoading} error={error} onRetry={reload} skeleton="table" loadingText="Loading Blood Bank Details...">
         <div className="table-container">
           <div className="controls-row">
             <div>
-              Showing {paginatedHospitals.length} of {filteredHospitals.length} banks
+              Showing {paginatedHospitals.length} of {filteredHospitals.length} matching banks
+              {data.total > data.items.length && ` (searching ${data.items.length} loaded banks)`}
             </div>
             <input
               type="text"
               className="search-input"
               placeholder="Search blood banks..."
+              aria-label="Search blood banks"
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
@@ -301,38 +301,36 @@ export default function BloodBanks() {
             />
           </div>
 
-          <div style={{ overflowX: "auto" }}>
+          <TableScroll label="Blood banks table">
             <table>
               <thead>
                 <tr>
-                  <th onClick={() => handleSort("NAME")}>
-                    Name {sortField === "NAME" && (sortOrder === "asc" ? "▲" : "▼")}
-                  </th>
-                  <th onClick={() => handleSort("ADDRESS")}>
-                    Address {sortField === "ADDRESS" && (sortOrder === "asc" ? "▲" : "▼")}
-                  </th>
-                  <th onClick={() => handleSort("Contact Number")}>
-                    Contact Number {sortField === "Contact Number" && (sortOrder === "asc" ? "▲" : "▼")}
-                  </th>
-                  <th>Website</th>
+                  <th scope="col" aria-sort={sortField === "hospital_name" ? (sortOrder === "asc" ? "ascending" : "descending") : undefined}>
+                      <button type="button" className="sort-button" onClick={() => handleSort("hospital_name")}>
+                        Name <span aria-hidden="true">{sortField === "hospital_name" && (sortOrder === "asc" ? "▲" : "▼")}</span>
+                      </button>
+                    </th>
+                  <th scope="col" aria-sort={sortField === "hospital_address" ? (sortOrder === "asc" ? "ascending" : "descending") : undefined}>
+                      <button type="button" className="sort-button" onClick={() => handleSort("hospital_address")}>
+                        Address <span aria-hidden="true">{sortField === "hospital_address" && (sortOrder === "asc" ? "▲" : "▼")}</span>
+                      </button>
+                    </th>
+                  <th scope="col" aria-sort={sortField === "city" ? (sortOrder === "asc" ? "ascending" : "descending") : undefined}>
+                      <button type="button" className="sort-button" onClick={() => handleSort("city")}>
+                        City <span aria-hidden="true">{sortField === "city" && (sortOrder === "asc" ? "▲" : "▼")}</span>
+                      </button>
+                    </th>
+                  <th scope="col">Pincode</th>
                 </tr>
               </thead>
               <tbody>
                 {paginatedHospitals.length > 0 ? (
-                  paginatedHospitals.map((hospital, idx) => (
-                    <tr key={idx}>
-                      <td>{hospital.NAME}</td>
-                      <td>{hospital.ADDRESS}</td>
-                      <td>{hospital["Contact Number"]}</td>
-                      <td>
-                        {safeHttpUrl(hospital.Website) ? (
-                          <a href={safeHttpUrl(hospital.Website)} target="_blank" rel="noreferrer">
-                            Visit Website
-                          </a>
-                        ) : (
-                          "None"
-                        )}
-                      </td>
+                  paginatedHospitals.map(hospital => (
+                    <tr key={hospital.id}>
+                      <td>{hospital.hospital_name}</td>
+                      <td>{hospital.hospital_address}</td>
+                      <td>{hospital.city}</td>
+                      <td>{hospital.pincode}</td>
                     </tr>
                   ))
                 ) : (
@@ -344,7 +342,7 @@ export default function BloodBanks() {
                 )}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
 
           {totalPages > 1 && (
             <div className="pagination">
@@ -369,6 +367,6 @@ export default function BloodBanks() {
           )}
         </div>
       </AsyncState>
-    </div>
+    </main>
   );
 }

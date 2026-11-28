@@ -12,13 +12,17 @@ export default function AsyncState({
   loadingText = "Loading...",
   emptyText = "Nothing to show.",
   onRetry,
+  skeleton,
   children,
 }) {
   if (isLoading) {
     return (
-      <p role="status" style={base}>
-        {loadingText}
-      </p>
+      <>
+        <p role="status" className="async-loading">{loadingText}</p>
+        {skeleton && <div className={`loading-skeleton loading-skeleton-${skeleton}`} aria-hidden="true">
+          {[0, 1, 2].map(index => <span key={index} />)}
+        </div>}
+      </>
     );
   }
   if (error) {
@@ -26,7 +30,7 @@ export default function AsyncState({
       <div role="alert" style={{ ...base, color: "#c82333" }}>
         <p style={{ margin: 0 }}>{error}</p>
         {onRetry && (
-          <button type="button" onClick={onRetry} style={{ marginTop: "12px", cursor: "pointer" }}>
+          <button className="ghost-btn" type="button" onClick={onRetry} style={{ marginTop: "12px" }}>
             Try again
           </button>
         )}

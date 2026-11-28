@@ -80,7 +80,7 @@ class HospitalRepository:
         query = (
             query.offset(offset)
             .limit(limit)
-            .order_by(HospitalDetails.hospital_name.asc())
+            .order_by(HospitalDetails.hospital_name.asc(), HospitalDetails.id.asc())
         )
         result = await self.session.execute(query)
         hospitals = list(result.scalars().all())
@@ -96,7 +96,7 @@ class HospitalRepository:
             .where(
                 HospitalDetails.hospital_name.ilike(f"%{escape_like(search)}%", escape=LIKE_ESCAPE)
             )
-            .order_by(HospitalDetails.hospital_name.asc())
+            .order_by(HospitalDetails.hospital_name.asc(), HospitalDetails.id.asc())
             .limit(limit)
         )
         result = await self.session.execute(query)

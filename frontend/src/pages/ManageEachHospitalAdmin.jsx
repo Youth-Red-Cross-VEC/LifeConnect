@@ -1,14 +1,30 @@
+import { useCallback } from "react";
+import { useSearchParams } from "react-router-dom";
 import AdminBase from "./AdminBase";
+import AdminRecordForm from "../components/AdminRecordForm";
+import { api } from "../services/api";
+import { LoadError, unwrapData } from "../services/unwrap";
+import { postalCodeError } from "../services/formValidation";
 
-export default function ManageEachHospitalAdmin({ details = {}, onUpdate }) {
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    const data = Object.fromEntries(new FormData(e.target));
-    onUpdate?.(data);
-  };
-
-  return (
-    <AdminBase active="hospitals">
+const fields = [
+  { key: "id", label: "Hospital ID:", readOnly: true },
+  { key: "hospital_name", label: "Hospital Name:", required: true, minLength: 2, maxLength: 100 },
+  { key: "hospital_address", label: "Hospital Address:", type: "textarea", required: true, minLength: 5, maxLength: 200 },
+  { key: "city", label: "City:", required: true, maxLength: 45 },
+  { key: "state", label: "State:", required: true, maxLength: 45 },
+  { key: "country", label: "Country:", readOnly: true },
+  { key: "pincode", label: "Pincode:", required: true, minLength: 5, maxLength: 10, validate: postalCodeError },
+  { key: "branch", label: "Branch:", nullable: true, maxLength: 45 },
+  { key: "landmark", label: "Landmark:", nullable: true, maxLength: 100 },
+];
+export default function ManageEachHospitalAdmin() {
+  const [params] = useSearchParams();
+  const id = params.get("id");
+  const load = useCallback(async (signal) => {
+    if (!id) throw new LoadError("Select a hospital from the hospital list.");
+    return unwrapData(await api.getHospital(id, signal), "Unable to load this hospital.");
+  }, [id]);
+  return <AdminBase active="hospitals">
       <style>{`
         .manage-hospital-page {
           font-family: Arial, sans-serif;
@@ -88,81 +104,9 @@ export default function ManageEachHospitalAdmin({ details = {}, onUpdate }) {
 
         .manage-hospital-form .back-link:hover { background-color: #5a6268; }
       `}</style>
-
-      <div className="manage-hospital-page">
-        <h2>Hospital Details</h2>
-        <form className="manage-hospital-form" onSubmit={handleSubmit}>
-          <label htmlFor="id">Hospital ID:</label>
-          <input type="text" id="id" name="id" defaultValue={details.id} readOnly />
-
-          <label htmlFor="hospital_name">Hospital Name:</label>
-          <input type="text" id="hospital_name" name="hospital_name" defaultValue={details.hospital_name} required />
-
-          <label htmlFor="hospital_address">Hospital Address:</label>
-          <textarea id="hospital_address" name="hospital_address" rows={3} required defaultValue={details.hospital_address} />
-
-          <label htmlFor="city">City:</label>
-          <input type="text" id="city" name="city" defaultValue={details.city} required />
-
-          <label htmlFor="state">State:</label>
-          <input type="text" id="state" name="state" defaultValue={details.state} required />
-
-          <label htmlFor="country">Country:</label>
-          <input type="text" id="country" name="country" defaultValue={details.country} required />
-
-          <label htmlFor="pincode">Pincode:</label>
-          <input type="text" id="pincode" name="pincode" defaultValue={details.pincode} required />
-
-          <label htmlFor="branch">Branch:</label>
-          <input type="text" id="branch" name="branch" defaultValue={details.branch} />
-
-          <label htmlFor="landmark">Landmark:</label>
-          <input type="text" id="landmark" name="landmark" defaultValue={details.landmark} />
-
-          <div className="form-actions">
-            <button type="submit">Update Details</button>
-            <a href="/admin/hospitals" className="back-link">Back To Hospital List</a>
-            <a href="/admin/dashboard" className="back-link">Back To Dashboard</a>
-          </div>
-        </form>
-      </div>
-
-      {/*
-        ======================================================
-        BACKEND CALL STRUCTURE — Manage Each Hospital Admin
-        ======================================================
-
-        ENDPOINTS
-        ---------
-        POST /admin/hospital/details → fetch hospital details by hospital_id
-        POST /admin/hospital/update  → update hospital details
-
-        AUTH
-        ----
-        Admin session / JWT required
-
-        RESPONSE (example)
-        ------------------
-        {
-          details: {
-            id, hospital_name, hospital_address,
-            city, state, country, pincode,
-            branch, landmark
-          }
-        }
-
-        FRONTEND RESPONSIBILITY
-        -----------------------
-        - Pre-fill all fields with existing data
-        - Read-only: id
-        - Navigation back to hospital list or dashboard
-
-        ERROR CASES
-        -----------
-        - 401 → redirect to /admin/login
-        - 404 → hospital not found
-        - 500 → server error
-      */}
-    </AdminBase>
-  );
+    <div className="manage-hospital-page">
+      <AdminRecordForm key={id} title="Hospital Details" containerClass="manage-hospital-form" load={load}
+        save={api.updateHospital} fields={fields} backTo="/admin/hospitals/all" />
+    </div>
+  </AdminBase>;
 }

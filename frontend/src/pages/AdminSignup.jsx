@@ -1,11 +1,10 @@
-import { errorText } from "../services/requests";
-import { useState } from "react";
+import { connectionErrorText, errorText } from "../services/errors";
+import { newPasswordError, phoneError, utcDate } from "../services/formValidation";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../services/api";
 
 export default function AdminSignup() {
-  const [step, setStep] = useState(1);
-  const [inviteEmail, setInviteEmail] = useState("");
   const [otp, setOtp] = useState("");
   const [form, setForm] = useState({
     email: "",
@@ -18,54 +17,36 @@ export default function AdminSignup() {
     department: "",
   });
   const [error, setError] = useState("");
-  const [successMsg, setSuccessMsg] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const inFlight = useRef(false);
   const navigate = useNavigate();
 
   const handleChange = (e) => {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
   };
 
-  // Step 1 — Request invite OTP (admin must already be logged in to send this)
-  const handleRequestOTP = async (e) => {
-    e.preventDefault();
-    setError("");
-    setSuccessMsg("");
-    setIsLoading(true);
-    try {
-      const res = await api.adminInvite({ email: inviteEmail });
-      if (res && res.message) {
-        setSuccessMsg(res.message);
-        // Pre-fill the registration email
-        setForm((prev) => ({ ...prev, email: inviteEmail }));
-        setStep(2);
-      } else {
-        setError(errorText(res, "Failed to send invite OTP. Make sure you are logged in as an admin."));
-      }
-    } catch {
-      setError("Server error. Try again.");
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handlePrev = () => {
-    setError("");
-    setStep(1);
-  };
+  const handlePrev = () => navigate("/admin/login");
 
   // Step 2 — Submit full registration with OTP
   const handleSubmitSignup = async (e) => {
     e.preventDefault();
+    if (inFlight.current) return;
     setError("");
     if (form.password !== form.confirm_password) {
       setError("Passwords do not match");
       return;
     }
-    if (!otp || otp.length !== 6) {
+    if (!/^[0-9]{6}$/.test(otp)) {
       setError("Please enter the 6-digit OTP sent to your email.");
       return;
     }
+    const passwordError = newPasswordError(form.password);
+    const mobileError = phoneError(form.mobile_number, 16);
+    if (passwordError || mobileError) {
+      setError(passwordError || `Mobile number: ${mobileError}`);
+      return;
+    }
+    inFlight.current = true;
     setIsLoading(true);
     try {
       const payload = {
@@ -80,19 +61,20 @@ export default function AdminSignup() {
       };
       const res = await api.adminSignup(payload);
       if (res?.id) {
-        navigate("/admin/login");
+        navigate("/admin/login", { replace: true, state: { registered: true } });
       } else {
         setError(errorText(res, "Signup failed. Please try again."));
       }
-    } catch {
-      setError("Server error. Try again.");
+    } catch (error) {
+      setError(connectionErrorText(error, "Could not confirm registration. Try signing in before registering again."));
     } finally {
+      inFlight.current = false;
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="as-page">
+    <main id="main-content" tabIndex={-1} className="as-page">
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap');
 
@@ -478,56 +460,18 @@ export default function AdminSignup() {
         <div className="as-card">
           <h2>Admin Sign Up</h2>
 
-          {/* Step dots */}
-          <div className="as-steps">
-            {[1, 2].map((s) => (
-              <div
-                key={s}
-                className={`as-step-dot${step === s ? " active" : ""}`}
-              />
-            ))}
-          </div>
-
-          {error && <div className="as-error">{error}</div>}
-          {successMsg && <div style={{color:'#2e7d32',background:'#e8f5e9',borderRadius:8,padding:'10px 14px',marginBottom:16,fontSize:13}}>{successMsg}</div>}
-
-          {/* ── Step 1: Request Invite OTP ── */}
-          {step === 1 && (
-            <form onSubmit={handleRequestOTP}>
-              <p style={{fontSize:13,color:'#555',marginBottom:18,lineHeight:1.6}}>
-                Admin registration requires an invite OTP. Enter the email of the
-                person to invite, then click <strong>Send OTP</strong>. An existing
-                admin must be logged in to authorise this.
-              </p>
-              <div className="as-form-group">
-                <label htmlFor="invite_email">New Admin Email</label>
-                <input
-                  type="email"
-                  id="invite_email"
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  placeholder="newadmin@example.com"
-                  required
-                  disabled={isLoading}
-                />
-              </div>
-              <button type="submit" className="as-btn" disabled={isLoading}>
-                {isLoading ? "Sending OTP…" : "Send Invite OTP →"}
-              </button>
-              <div className="as-login-link">
-                Already have an account? <a href="/admin/login">Log in</a>
-              </div>
-            </form>
-          )}
-
-          {/* ── Step 2: OTP + Personal Details ── */}
-          {step === 2 && (
+          <p>Enter the invitation code issued by a super administrator. You do not need to sign in to redeem it.</p>
+          <p>Use at least 8 password characters, including an uppercase letter and a digit, and at most 72 bytes.</p>
+          {error && <div role="alert" className="as-error">{error}</div>}
             <form onSubmit={handleSubmitSignup}>
               <div className="as-form-group">
                 <label htmlFor="otp">6-Digit Invite OTP</label>
                 <input
                   type="text"
                   id="otp"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
                   value={otp}
                   onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
                   placeholder="Enter OTP sent to your email"
@@ -542,6 +486,7 @@ export default function AdminSignup() {
                 <input
                   type="email"
                   id="email"
+                  maxLength={100}
                   name="email"
                   value={form.email}
                   onChange={handleChange}
@@ -555,6 +500,7 @@ export default function AdminSignup() {
                 <input
                   type="text"
                   id="username"
+                  maxLength={45}
                   name="username"
                   value={form.username}
                   onChange={handleChange}
@@ -596,6 +542,7 @@ export default function AdminSignup() {
                 <input
                   type="text"
                   id="vec_registration_number"
+                  maxLength={36}
                   name="vec_registration_number"
                   value={form.vec_registration_number}
                   onChange={handleChange}
@@ -609,6 +556,7 @@ export default function AdminSignup() {
                 <input
                   type="date"
                   id="date_of_birth"
+                  max={utcDate()}
                   name="date_of_birth"
                   value={form.date_of_birth}
                   onChange={handleChange}
@@ -621,6 +569,7 @@ export default function AdminSignup() {
                 <input
                   type="tel"
                   id="mobile_number"
+                  maxLength={48}
                   name="mobile_number"
                   value={form.mobile_number}
                   onChange={handleChange}
@@ -634,6 +583,7 @@ export default function AdminSignup() {
                 <input
                   type="text"
                   id="department"
+                  maxLength={50}
                   name="department"
                   value={form.department}
                   onChange={handleChange}
@@ -655,9 +605,8 @@ export default function AdminSignup() {
                 </button>
               </div>
             </form>
-          )}
         </div>
       </div>
-    </div>
+    </main>
   );
 }

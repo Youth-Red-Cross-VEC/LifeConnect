@@ -1,19 +1,20 @@
-import { useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 export default function NewDonorRegistrationConfirmation() {
   const navigate = useNavigate();
+  const { state } = useLocation();
+  const confirmed = state?.registrationCompleted === true;
 
   return (
-    <div className="center" style={{ minHeight: "100vh", flexDirection: "column", gap: "16px" }}>
+    <main id="main-content" tabIndex={-1} className="center" style={{ minHeight: "100vh", flexDirection: "column", gap: "16px" }}>
       <div className="card" style={{ maxWidth: "480px", textAlign: "center", padding: "40px 32px" }}>
-        <div style={{ fontSize: "4rem", marginBottom: "12px" }}>🎉</div>
-        <h2 style={{ color: "#b30001", marginBottom: "12px" }}>Registration Successful!</h2>
+        {confirmed && <div aria-hidden="true" style={{ fontSize: "4rem", marginBottom: "12px" }}>🎉</div>}
+        <h1 className="accent">{confirmed ? "Registration Successful!" : "Donor registration"}</h1>
         <p style={{ color: "#555", marginBottom: "8px" }}>
-          Welcome to LifeConnect! Your donor registration has been submitted successfully.
+          {confirmed ? "Your LifeConnect donor account was created." : "This page has no confirmed registration. Sign in if you already have an account."}
         </p>
-        <p style={{ color: "#777", fontSize: "0.9rem", marginBottom: "24px" }}>
-          You can now log in to your donor dashboard and start making a difference.
-        </p>
+        {!confirmed && <p className="footer-links"><Link to="/donor/register">Start donor registration</Link></p>}
+        {confirmed && <p style={{ marginBottom: "24px" }}>You can now sign in to your donor dashboard.</p>}
         <button
           className="primary"
           style={{ padding: "12px 32px", borderRadius: "10px" }}
@@ -22,6 +23,6 @@ export default function NewDonorRegistrationConfirmation() {
           Go to Login
         </button>
       </div>
-    </div>
+    </main>
   );
 }

@@ -1,48 +1,24 @@
-"use client";
+import { Link, useOutletContext } from "react-router-dom";
 
-const sampleDetails = [
-  "John Doe",
-  "A+",
-  "City Hospital",
-  "+91 90000 11111",
-  "123 Main St, Chennai",
-];
-
-export default function BloodRequestConfirmation({ details = sampleDetails }) {
-  const [patient, blood, hospital, phone, address] = details;
-
+export default function BloodRequestConfirmation() {
+  const { receipt } = useOutletContext();
   return (
-    <main className="center">
+    <main id="main-content" className="center" tabIndex={-1}>
       <div className="card narrow">
-        <h1 className="accent">Request Received!</h1>
-        <p className="muted">
-          Thank you for reaching out. Your blood request is being processed.
-        </p>
-
-        <section className="stack">
-          <h3>Request Details</h3>
-          <p>
-            <b>Patient Name:</b> {patient}
-          </p>
-          <p>
-            <b>Blood Group:</b> {blood}
-          </p>
-          <p>
-            <b>Hospital Name:</b> {hospital}
-          </p>
-          <p>
-            <b>Contact Number:</b> {phone}
-          </p>
-          <p>
-            <b>Hospital Address:</b> {address}
-          </p>
-        </section>
-
+        <h1 className="accent">{receipt ? "Request Received!" : "Request confirmation"}</h1>
+        {receipt ? <>
+          <p className="muted">Your blood request was submitted for administrator review.</p>
+          <section className="stack" aria-label="Submitted request details">
+            <h3>Request Details</h3>
+            <p><b>Patient Name:</b> {receipt.patient_name}</p>
+            <p><b>Blood Group:</b> {receipt.blood_group}</p>
+            <p><b>Hospital Name:</b> {receipt.hospital_name}</p>
+            <p><b>Contact Number:</b> {receipt.contact_number}</p>
+            <p><b>Hospital Address:</b> {receipt.hospital?.hospital_address || "Not available"}</p>
+          </section>
+        </> : <p>No request details are available on this page. If you already submitted a request, check with LifeConnect before submitting again.</p>}
         <div className="muted small">Phone: 9150450401 · Email: yrclifeconnect@gmail.com</div>
-
-        <button className="primary full" onClick={() => (window.location.href = "/")}>
-          Go back to Home
-        </button>
+        <Link className="primary full" to="/">Go back to Home</Link>
       </div>
     </main>
   );

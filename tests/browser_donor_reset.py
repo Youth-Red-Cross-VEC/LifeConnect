@@ -1,10 +1,11 @@
 """Opt-in Chromium test of the built React app against FastAPI with synthetic mail."""
 
 import mimetypes
+import asyncio
 import os
 from datetime import timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import pytest
 from sqlalchemy import update
@@ -19,6 +20,10 @@ ORIGIN = "http://lifeconnect.test"
 
 
 def browser_route(client, tracked_path, posts):
+    # The ASGI fixture shares one SQLite AsyncSession. Browser requests may run
+    # concurrently, but this test transport must not commit that session twice at
+    # once. Independent-transaction concurrency is exercised by PostgreSQL tests.
+    api_lock = asyncio.Lock()
     async def serve(route):
         request = route.request
         path = urlsplit(request.url).path
@@ -39,11 +44,12 @@ def browser_route(client, tracked_path, posts):
             api_headers = {"content-type": "application/json"}
             if "authorization" in request.headers:
                 api_headers["authorization"] = request.headers["authorization"]
-            response = await client.request(request.method, api_url, content=request.post_data, headers=api_headers)
+            async with api_lock:
+                response = await client.request(request.method, api_url, content=request.post_data, headers=api_headers)
             await route.fulfill(status=response.status_code, headers=headers,
-                                body=response.content, content_type="application/json")
+                                body=response.content, content_type=response.headers.get("content-type", "application/json"))
         elif request.url.startswith(f"{ORIGIN}/"):
-            asset = (DIST / path.lstrip("/")).resolve()
+            asset = (DIST / unquote(path).lstrip("/")).resolve()
             if not asset.is_relative_to(DIST) or not asset.is_file():
                 asset = DIST / "index.html"
             await route.fulfill(path=asset, content_type=mimetypes.guess_type(asset)[0])

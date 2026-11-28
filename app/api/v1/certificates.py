@@ -282,7 +282,7 @@ async def send_certificate_email(
     if not file_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Certificate '{filename}' not found",
+            detail="Certificate unavailable",
         )
     
     background_tasks.add_task(

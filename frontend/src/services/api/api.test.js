@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-import { api } from "./index.js";
+import { api, logout, restoreSession } from "./index.js";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const SKIP = new Set(["client.js", "index.js"]);
@@ -30,6 +30,141 @@ test("api exposes the calls the pages rely on", () => {
   ]) {
     assert.equal(typeof api[name], "function", name);
   }
+});
+
+test("frontend API requests match the backend contract snapshot", async (t) => {
+  const { operations, schemas } = JSON.parse(readFileSync(
+    new URL("../../../../tests/contract/openapi_snapshot.json", import.meta.url), "utf8",
+  ));
+  const email = "donor@example.com";
+  const password = "SyntheticPassword123";
+  const otp = "123456";
+  const id = "contract-id";
+  const filename = "Contract certificate.png";
+  const date = "2026-01-15";
+  const page = { page: 2, page_size: 25 };
+  const offset = { limit: 25, offset: 25 };
+  const login = { email, password };
+  const reset = { email, otp, new_password: password };
+  const hospital = { hospital_name: "Test Hospital", hospital_address: "1 Test Street", city: "Chennai", state: "Tamil Nadu", pincode: "600001" };
+  const args = {
+    activateAdmin: [id], deactivateAdmin: [id], getAdminAnalytics: [], getAdminDashboardData: [],
+    getAdminProfile: [], getAdmins: [{ ...page, active_only: true }], getDonorGroupStats: [],
+    getMonthlyRequestStats: [], updateAdminDetails: [id, { role: "admin" }],
+    adminLogin: [login], adminSignup: [{ ...login, invite_otp: otp, date_of_birth: date,
+      mobile_number: "9876543210", username: "Test Admin", vec_registration_number: "123456" }],
+    adminInvite: [{ email }], adminForgotPassword: [{ email }], adminNewPassword: [reset],
+    donorLogin: [login], donorRegistrationCode: [email], donorRegister: [{ ...login, name: "Test Donor",
+      blood_group: "O+", enrollment_code: otp, personal_details: {}, address_details: {}, disease_details: {} }],
+    donorForgotPassword: [{ email }], donorNewPassword: [reset],
+    getDonors: [{ ...page, blood_group: "O+", search: "Test" }], getDonorById: [id],
+    modifyDonorDetails: [id, { is_available: false }], activateDonor: [id], deactivateDonor: [id],
+    generateBloodRequest: [{ patient_name: "Test Patient", patient_age: 25, hospital_id: id,
+      blood_group: "O+", due_date: date, units_required: 1, contact_number: "9876543210" }],
+    getBloodRequests: ["pending"], getBloodRequest: [id], getPendingRequests: [page],
+    getOngoingRequests: [page], getClosedRequests: [offset], getExpiredRequests: [offset],
+    getDeclinedRequests: [offset], approveRequest: [id], declineRequest: [id, "Test reason"],
+    closeRequest: [id, { donation_date: date, units_donated: 1, donor_ids: [id] }], getRequestStats: [],
+    getBloodBanks: [{ ...page, city: "Chennai" }], getHospitals: [{ ...page, search: "Test" }],
+    getHospital: [id], getHospitalAutofill: ["Test"], addHospital: [hospital],
+    updateHospital: [id, hospital], deleteHospital: [id],
+    submitQuery: [{ user_email: email, user_name: "Test Donor", user_query: "Test question" }],
+    getMyQueries: [], getQueries: [{ ...page, status: "pending" }],
+    replyToQuery: [id, { admin_response: "Test answer" }], deleteQuery: [id],
+    myErasure: [], submitErasure: [password], pendingErasures: [], reviewErasure: [id, "approve"],
+    generateCertificate: [{ donor_id: id, donation_date: date, send_email: false }],
+    listCertificates: [offset], deleteCertificate: [filename],
+    queueCertificateEmail: [filename, id], downloadCertificate: [filename],
+  };
+  assert.deepEqual(Object.keys(args).sort(), Object.keys(api).sort());
+
+  const fetch = t.mock.method(globalThis, "fetch", async (url) => new URL(url).pathname.includes("/download/")
+    ? new Response("sample image bytes", { headers: { "Content-Type": "image/png" } })
+    : Response.json({}));
+
+  function checkRequest(name) {
+    const { arguments: [url, options] } = fetch.mock.calls.at(-1);
+    const { pathname, searchParams } = new URL(url);
+    const route = decodeURIComponent(pathname).replace(id, "{}").replace(filename, "{}");
+    const method = options.method || "GET";
+    const key = Object.keys(operations).find(operation => operation.replace(/\{[^}]+\}/g, "{}") === `${method} ${route}`);
+    assert.ok(key, `${name}: ${method} ${pathname} is missing from the backend contract`);
+    assert.equal(options.credentials, "include", name);
+
+    const params = operations[key].params.filter(param => param.startsWith("query:")).map(param => param.split(":"));
+    for (const param of searchParams.keys()) {
+      assert.ok(params.some(([, field]) => field === param), `${name}: unknown query parameter ${param}`);
+    }
+    for (const [, field, required] of params) {
+      if (required === "required") assert.ok(searchParams.has(field), `${name}: missing query parameter ${field}`);
+    }
+
+    const body = operations[key].body;
+    if (!body) {
+      assert.equal(options.body, undefined, name);
+      return;
+    }
+    assert.equal(options.headers["Content-Type"], "application/json", name);
+    const fields = JSON.parse(options.body);
+    for (const [field, type] of Object.entries(schemas[body])) {
+      if (!type.endsWith("?")) assert.ok(Object.hasOwn(fields, field), `${name}: missing body field ${field}`);
+    }
+    for (const field of Object.keys(fields)) {
+      assert.ok(Object.hasOwn(schemas[body], field), `${name}: unknown body field ${field}`);
+    }
+  }
+
+  for (const [name, values] of Object.entries(args)) {
+    await api[name](...values);
+    checkRequest(name);
+  }
+  await restoreSession();
+  checkRequest("restoreSession");
+  await logout();
+  checkRequest("logout");
+  assert.equal(fetch.mock.calls.length, Object.keys(api).length + 2);
+});
+
+test("request lists use the pagination contract for each endpoint", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json([]));
+  await api.getPendingRequests({ page: 2, page_size: 25 });
+  await api.getOngoingRequests({ page: 3, page_size: 25 });
+  await api.getExpiredRequests({ offset: 25, limit: 25 });
+  await api.getClosedRequests({ offset: 50, limit: 25 });
+  await api.getDeclinedRequests({ offset: 75, limit: 25 });
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [url] }) => new URL(url).pathname + new URL(url).search), [
+    "/api/v1/blood-requests/pending?page=2&page_size=25", "/api/v1/blood-requests/ongoing?page=3&page_size=25",
+    "/api/v1/blood-requests/expired?offset=25&limit=25", "/api/v1/blood-requests/closed?offset=50&limit=25",
+    "/api/v1/blood-requests/declined?offset=75&limit=25",
+  ]);
+});
+
+test("administrator account and certificate management use existing protected methods", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  await api.getAdmins({ page: 2, page_size: 25 });
+  await api.updateAdminDetails("ADM-1", { role: "admin" });
+  await api.activateAdmin("ADM-2");
+  await api.deactivateAdmin("ADM-2");
+  await api.listCertificates({ limit: 25, offset: 25 });
+  await api.deleteCertificate("Sample certificate.png");
+  await api.queueCertificateEmail("Sample certificate.png", "DON-1");
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [url, options] }) => [
+    options.method || "GET", new URL(url).pathname + new URL(url).search,
+  ]), [
+    ["GET", "/api/v1/admins/?page=2&page_size=25"], ["PUT", "/api/v1/admins/ADM-1"],
+    ["PATCH", "/api/v1/admins/ADM-2/activate"], ["PATCH", "/api/v1/admins/ADM-2/deactivate"],
+    ["GET", "/api/v1/certificates/?limit=25&offset=25"], ["DELETE", "/api/v1/certificates/Sample%20certificate.png"],
+    ["POST", "/api/v1/certificates/send-email?filename=Sample+certificate.png&donor_id=DON-1"],
+  ]);
+  assert.ok(fetch.mock.calls.every(({ arguments: [, options] }) => options.credentials === "include"));
+});
+
+test("certificate downloads accept a legacy text response and reject unexpected HTML", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => new URL(url).pathname.endsWith(".txt")
+    ? new Response("Synthetic certificate", { headers: { "Content-Type": "text/plain; charset=utf-8" } })
+    : new Response("Gateway page", { headers: { "Content-Type": "text/html" } }));
+  assert.equal(await (await api.downloadCertificate("certificate.txt")).text(), "Synthetic certificate");
+  await assert.rejects(api.downloadCertificate("certificate.png"), /did not return a valid certificate/);
 });
 
 test("donor reset sends the email first and the complete confirmation payload second", async (t) => {

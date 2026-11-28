@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../services/api";
+import { connectionErrorText, errorText } from "../services/errors";
+import { newPasswordError, phoneError, postalCodeError, utcDate } from "../services/formValidation";
 
 export default function RegisterDonor() {
   const [form, setForm] = useState({
@@ -15,9 +17,6 @@ export default function RegisterDonor() {
     secondary_contact: "",
     marital_status: "",
     blood_group: "",
-    previous_blood_donation_status: "",
-    last_donation: "",
-    blood_donated_count: "",
     address: "",
     city: "",
     state: "TamilNadu",
@@ -31,6 +30,7 @@ export default function RegisterDonor() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const submitting = useRef(false);
   const [showPassword, setShowPassword] = useState(false);
   const [codeSent, setCodeSent] = useState(false);
   const [code, setCode] = useState("");
@@ -41,6 +41,7 @@ export default function RegisterDonor() {
     if (name === "Email") {
       setCodeSent(false);
       setCode("");
+      setSuccess("");
     }
     setForm((prev) => ({
       ...prev,
@@ -50,6 +51,7 @@ export default function RegisterDonor() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting.current) return;
     setError("");
     setSuccess("");
 
@@ -57,11 +59,27 @@ export default function RegisterDonor() {
       setError("Passwords do not match");
       return;
     }
+    const passwordError = newPasswordError(form.password);
+    const contactError = phoneError(form.contact_number);
+    const secondaryError = form.secondary_contact && phoneError(form.secondary_contact);
+    const postalError = postalCodeError(form.pincode);
+    const displayName = `${form.first_name.trim()} ${form.last_name.trim()}`.trim();
+    const firstNameError = !form.first_name.trim() ? "First name: Enter your first name." : "";
+    const nameError = Array.from(displayName).length < 2 ? "Name: Enter at least 2 characters across your first and last names." : "";
+    const validationError = passwordError || firstNameError || nameError
+      || (contactError && `Contact number: ${contactError}`)
+      || (secondaryError && `Secondary contact number: ${secondaryError}`)
+      || (postalError && `Pincode: ${postalError}`);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
     if (!form.agree_terms) {
       setError("You must agree to the terms and conditions");
       return;
     }
 
+    submitting.current = true;
     setIsLoading(true);
 
     try {
@@ -71,13 +89,13 @@ export default function RegisterDonor() {
           setCodeSent(true);
           setSuccess(result.message);
         } else {
-          setError(typeof result?.detail === "string" ? result.detail : "Could not send the registration code.");
+          setError(errorText(result, "Could not send the registration code."));
         }
         return;
       }
       const payload = {
         enrollment_code: code,
-        name: `${form.first_name} ${form.last_name || ""}`.trim(),
+        name: displayName,
         email: form.Email,
         password: form.password,
         blood_group: form.blood_group,
@@ -105,22 +123,22 @@ export default function RegisterDonor() {
 
       const res = await api.donorRegister(payload);
       if (res?.id) {
-        setSuccess("Registration successful! Redirecting to confirmation...");
-        setTimeout(() => {
-          navigate("/donor/registration-confirmation");
-        }, 1500);
+        navigate("/donor/registration-confirmation", { replace: true, state: { registrationCompleted: true } });
       } else {
-        setError((typeof res?.detail === "string" ? res.detail : res?.detail?.[0]?.msg) || res?.message || "Registration failed. Please try again.");
+        setError(errorText(res, "Registration failed. Please try again."));
       }
-    } catch {
-      setError("Server error. Try again.");
+    } catch (error) {
+      const fallback = codeSent ? "Could not confirm registration. Try signing in before registering again."
+        : "Could not request a verification code. Check your connection and try again.";
+      setError(connectionErrorText(error, fallback));
     } finally {
+      submitting.current = false;
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="register-donor-wrapper">
+    <main id="main-content" tabIndex={-1} className="register-donor-wrapper">
       <style>{`
         .register-donor-wrapper {
           margin: 0;
@@ -425,8 +443,8 @@ export default function RegisterDonor() {
       <h1 className="page-title">Become a Donor</h1>
 
       <form onSubmit={handleSubmit}>
-        {error && <div className="alert-error">{error}</div>}
-        {success && <div className="alert-success">{success}</div>}
+        {error && <div role="alert" className="alert-error">{error}</div>}
+        {success && <div role="status" className="alert-success">{success}</div>}
 
         {/* Section 1: Login Credentials */}
         <fieldset>
@@ -435,6 +453,8 @@ export default function RegisterDonor() {
           <input
             type="email"
             id="Email"
+            autoComplete="username"
+            maxLength={100}
             name="Email"
             value={form.Email}
             onChange={handleChange}
@@ -443,9 +463,12 @@ export default function RegisterDonor() {
           />
 
           <label htmlFor="password">Password</label>
+          <p id="registration-password-help">Use at least 8 characters, including an uppercase letter and a digit, and at most 72 bytes.</p>
           <input
             type={showPassword ? "text" : "password"}
             id="password"
+            autoComplete="new-password"
+            aria-describedby="registration-password-help"
             name="password"
             value={form.password}
             onChange={handleChange}
@@ -457,6 +480,7 @@ export default function RegisterDonor() {
           <input
             type={showPassword ? "text" : "password"}
             id="confirm_password"
+            autoComplete="new-password"
             name="confirm_password"
             value={form.confirm_password}
             onChange={handleChange}
@@ -485,6 +509,8 @@ export default function RegisterDonor() {
           <input
             type="text"
             id="first_name"
+            maxLength={45}
+            minLength={1}
             name="first_name"
             value={form.first_name}
             onChange={handleChange}
@@ -496,6 +522,7 @@ export default function RegisterDonor() {
           <input
             type="text"
             id="last_name"
+            maxLength={45}
             name="last_name"
             value={form.last_name}
             onChange={handleChange}
@@ -511,6 +538,7 @@ export default function RegisterDonor() {
             onChange={handleChange}
             required
             min="1"
+            step={1}
             disabled={isLoading}
           />
 
@@ -518,6 +546,7 @@ export default function RegisterDonor() {
           <input
             type="date"
             id="dob"
+            max={utcDate()}
             name="dob"
             value={form.dob}
             onChange={handleChange}
@@ -533,8 +562,7 @@ export default function RegisterDonor() {
             value={form.contact_number}
             onChange={handleChange}
             required
-            pattern="[0-9]{10}"
-            title="Enter a 10-digit phone number"
+            maxLength={48}
             disabled={isLoading}
           />
 
@@ -545,8 +573,7 @@ export default function RegisterDonor() {
             name="secondary_contact"
             value={form.secondary_contact}
             onChange={handleChange}
-            pattern="[0-9]{10}"
-            title="Enter a 10-digit phone number"
+            maxLength={48}
             disabled={isLoading}
           />
 
@@ -582,51 +609,7 @@ export default function RegisterDonor() {
             ))}
           </div>
 
-          <label>Have you Donated Blood Before:</label>
-          <div className="yesno-group">
-            <label>
-              <input
-                type="radio"
-                name="previous_blood_donation_status"
-                value="1"
-                checked={form.previous_blood_donation_status === "1"}
-                onChange={handleChange}
-                disabled={isLoading}
-              />
-              Yes
-            </label>
-            <label>
-              <input
-                type="radio"
-                name="previous_blood_donation_status"
-                value="0"
-                checked={form.previous_blood_donation_status === "0"}
-                onChange={handleChange}
-                disabled={isLoading}
-              />
-              No
-            </label>
-          </div>
-
-          <label htmlFor="last_donation">Last Blood Donated Date:</label>
-          <input
-            type="date"
-            id="last_donation"
-            name="last_donation"
-            value={form.last_donation}
-            onChange={handleChange}
-            disabled={isLoading}
-          />
-
-          <label htmlFor="blood_donated_count">No of Times Blood Donated:</label>
-          <input
-            type="number"
-            id="blood_donated_count"
-            name="blood_donated_count"
-            value={form.blood_donated_count}
-            onChange={handleChange}
-            disabled={isLoading}
-          />
+          <p>Donation totals and the latest donation date reflect records verified by LifeConnect. Contact the team to correct missing history.</p>
         </fieldset>
 
         {/* Section 3: Address Details */}
@@ -636,6 +619,8 @@ export default function RegisterDonor() {
           <input
             type="text"
             id="address"
+            maxLength={200}
+            minLength={5}
             name="address"
             value={form.address}
             onChange={handleChange}
@@ -647,6 +632,8 @@ export default function RegisterDonor() {
           <input
             type="text"
             id="city"
+            maxLength={45}
+            minLength={1}
             name="city"
             value={form.city}
             onChange={handleChange}
@@ -669,14 +656,15 @@ export default function RegisterDonor() {
 
           <label htmlFor="pincode">Pincode:</label>
           <input
-            type="number"
+            type="text"
             id="pincode"
+            autoComplete="postal-code"
+            minLength={5}
+            maxLength={10}
             name="pincode"
             value={form.pincode}
             onChange={handleChange}
             required
-            pattern="[0-9]{6}"
-            title="Enter a valid 6-digit pincode"
             disabled={isLoading}
           />
 
@@ -704,6 +692,7 @@ export default function RegisterDonor() {
           <input
             type="text"
             id="disease_name"
+            maxLength={100}
             name="disease_name"
             value={form.disease_name}
             onChange={handleChange}
@@ -713,6 +702,7 @@ export default function RegisterDonor() {
           <label htmlFor="description">Description (Optional):</label>
           <textarea
             id="description"
+            maxLength={200}
             name="description"
             value={form.description}
             onChange={handleChange}
@@ -756,7 +746,7 @@ export default function RegisterDonor() {
           <legend>Email verification</legend>
           <label htmlFor="registration-code">Six-digit code sent to {form.Email}</label>
           <input id="registration-code" type="text" autoComplete="one-time-code" inputMode="numeric"
-            pattern="[0-9]{6}" maxLength={6} required value={code} onChange={e => setCode(e.target.value)} />
+            pattern="[0-9]{6}" maxLength={6} required disabled={isLoading} value={code} onChange={e => setCode(e.target.value)} />
           <button type="button" disabled={isLoading} onClick={() => {
             setCodeSent(false); setCode(""); setSuccess(""); setError("");
           }}>Request another code</button>
@@ -769,6 +759,6 @@ export default function RegisterDonor() {
       <a href="/" className="return-link">
         Return to Home Page
       </a>
-    </div>
+    </main>
   );
 }

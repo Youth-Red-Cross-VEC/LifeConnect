@@ -3,6 +3,11 @@ from httpx import ASGITransport, AsyncClient
 from app.main import app
 from app.services.email_service import EmailService
 from tests.helpers import insert_admin, insert_donor, registration_payload
+from unittest.mock import AsyncMock
+from datetime import timedelta
+from sqlalchemy import update
+from app.models.otp import OtpCode
+from app.utils.dates import utcnow
 
 REGISTER = "/api/v1/donors/register"
 
@@ -40,3 +45,43 @@ async def test_registration_code_protects_membership_and_enables_login(client, t
     assert (await client.post(REGISTER, json=body)).status_code == 400
     login = await client.post("/api/v1/auth/donor/login", json={"email": email, "password": body["password"]})
     assert login.status_code == 200
+
+
+async def test_duplicate_registration_requires_valid_mailbox_code(client, test_session, monkeypatch):
+    await insert_donor(test_session)
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(EmailService, "send_otp_email", send)
+    assert (await client.post(f"{REGISTER}/code", json={"email": "donor1@example.com"})).status_code == 200
+    code = send.call_args.args[1]
+    result = await client.post(REGISTER, json={**registration_payload("donor1@example.com"), "enrollment_code": code})
+    assert result.status_code == 409
+    assert result.json() == {"detail": "Unable to register with these details"}
+    assert (await client.post("/api/v1/auth/donor/login", json={
+        "email": "donor1@example.com", "password": "Secret123",
+    })).status_code == 200
+
+
+async def test_enrollment_provider_failure_can_be_retried(client, monkeypatch):
+    send = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr(EmailService, "send_otp_email", send)
+    body = {"email": "new@example.com"}
+    failed = await client.post(f"{REGISTER}/code", json=body)
+    assert failed.status_code == 502
+    assert failed.json() == {"detail": "Could not send the verification email. Please retry."}
+    assert (await client.post(f"{REGISTER}/code", json=body)).status_code == 200
+    code = send.call_args.args[1]
+    assert (await client.post(REGISTER, json={**registration_payload(body["email"]), "enrollment_code": code})).status_code == 201
+
+
+async def test_enrollment_resend_invalidates_previous_code_and_expiry_is_enforced(client, test_session, monkeypatch):
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(EmailService, "send_otp_email", send)
+    codes = iter(["123456", "654321"])
+    monkeypatch.setattr("app.api.v1.donors.generate_otp", lambda: next(codes))
+    for _ in range(2):
+        assert (await client.post(f"{REGISTER}/code", json={"email": "new@example.com"})).status_code == 200
+    body = registration_payload("new@example.com")
+    assert (await client.post(REGISTER, json={**body, "enrollment_code": "123456"})).status_code == 400
+    await test_session.execute(update(OtpCode).values(expires_at=utcnow() - timedelta(seconds=1)))
+    await test_session.commit()
+    assert (await client.post(REGISTER, json={**body, "enrollment_code": "654321"})).status_code == 400

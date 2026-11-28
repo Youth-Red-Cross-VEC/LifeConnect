@@ -133,6 +133,7 @@ class DonorResponse(BaseSchema):
     blood_group: str
     active_status: bool
     is_available: bool
+    availability_paused: bool
     last_donated_date: Optional[datetime]
     number_of_times_donated: int
     last_login_date: Optional[datetime]

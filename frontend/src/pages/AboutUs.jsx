@@ -1,10 +1,8 @@
 
 import React, { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import PublicHeader from "../components/PublicHeader"
 
 const AboutUs = () => {
-  const navigate = useNavigate()
-  const [navOpen, setNavOpen] = useState(false)
   const [slide1, setSlide1] = useState(0)
 
 const nextSlide1 = () => {
@@ -58,60 +56,6 @@ React.useEffect(() => {
       {/* internal css  */}
       <style>{`
       @import url('https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css');
-
-      .lc-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        background: white;
-        padding: 12px 28px;
-        box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-        position: sticky;
-        top: 0;
-        z-index: 100;
-      }
-
-      .lc-logo {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        text-decoration: none;
-        color: #8b0000;
-        font-weight: 800;
-        font-size: 1.3rem;
-        font-family: "Raleway", sans-serif;
-        cursor: pointer;
-      }
-
-      .lc-logo img { width: 44px; height: 44px; object-fit: contain; }
-
-      .lc-nav-toggle {
-        display: none;
-        background: none;
-        border: none;
-        font-size: 1.5rem;
-        cursor: pointer;
-        color: #8b0000;
-      }
-
-      .lc-nav-links {
-        display: flex;
-        list-style: none;
-        gap: 28px;
-        margin: 0;
-        padding: 0;
-      }
-
-      .lc-nav-links a {
-        text-decoration: none;
-        color: #333;
-        font-size: 15px;
-        font-weight: 600;
-        transition: color 0.2s;
-        cursor: pointer;
-      }
-
-      .lc-nav-links a:hover { color: #8b0000; }
 
       .lc-footer {
         background-color: #1a1a1a;
@@ -204,7 +148,6 @@ React.useEffect(() => {
       }
 
       @media (max-width: 768px) {
-        .lc-nav-toggle { display: block; }
         .lc-footer { padding: 32px 24px 20px; }
       }
       body {
@@ -1293,38 +1236,9 @@ React.useEffect(() => {
   }
 }
 `}</style>
-{/* Header */}
-<header className="lc-header">
-  <div className="lc-logo" onClick={() => navigate('/')}>
-    <img src="/images/aboutus/LifeConnect_Logo.png" alt="LifeConnect Logo" />
-    Life Connect
-  </div>
-
-  <button
-    className="lc-nav-toggle"
-    onClick={() => setNavOpen(!navOpen)}
-    aria-label="Toggle navigation"
-  >
-    ☰
-  </button>
-
-  <nav>
-    <ul className="lc-nav-links" style={{ display: navOpen ? 'flex' : undefined }}>
-      <li><a onClick={() => navigate('/donor/query')}>Queries</a></li>
-      <li><a onClick={() => navigate('/about')}>About Us</a></li>
-      <li><a onClick={() => navigate('/admin/login')}>Admin Login</a></li>
-      <li><a onClick={() => navigate('/donor/login')}>Donor Login</a></li>
-      <li><a onClick={() => navigate('/blood-banks')}>Blood Bank</a></li>
-    </ul>
-  </nav>
-
-  {navOpen && (
-    <div
-      style={{ position: 'fixed', inset: 0, zIndex: 150, background: 'rgba(0,0,0,0.3)' }}
-      onClick={() => setNavOpen(false)}
-    />
-  )}
-</header>
+<PublicHeader />
+<main id="main-content" className="about-main" tabIndex={-1}>
+  <h1 className="sr-only">About LifeConnect</h1>
 {/* About Section */}
 <div className="section about-us">
 
@@ -1368,30 +1282,30 @@ React.useEffect(() => {
 >
 
         <img
-          src="/images/aboutus/teamcollab.jpg"
+          src="/images/aboutus/teamcollab.jpg" aria-hidden={slide1 !== 0}
           alt="Team Collaboration"
         />
 
         <img
-          src="/images/aboutus/donorhelping.jpg"
+          src="/images/aboutus/donorhelping.jpg" aria-hidden={slide1 !== 1}
           alt="Donor Helping"
         />
 
         <img
-          src="/images/aboutus/hospitalsupport.jpg"
+          src="/images/aboutus/hospitalsupport.jpg" aria-hidden={slide1 !== 2}
           alt="Hospital Support"
         />
 
       </div>
 
-      {/* Arrows for mobile view */}
-      <span className="prev" onClick={prevSlide1}>
+      <span className="sr-only" role="status">Team photo {slide1 + 1} of 3</span>
+      <button type="button" className="prev" aria-label="Previous team photo" onClick={prevSlide1}>
         &#10094;
-      </span>
+      </button>
 
-      <span className="next" onClick={nextSlide1}>
+      <button type="button" className="next" aria-label="Next team photo" onClick={nextSlide1}>
         &#10095;
-      </span>
+      </button>
 
     </div>
 
@@ -1440,29 +1354,30 @@ React.useEffect(() => {
 >
 
         <img
-          src="/images/aboutus/yrc volun1.jpg"
+          src="/images/aboutus/yrc volun1.jpg" aria-hidden={slide2 !== 0}
           alt="YRC volunteers"
         />
 
         <img
-          src="/images/aboutus/yrc volun2.jpg"
+          src="/images/aboutus/yrc volun2.jpg" aria-hidden={slide2 !== 1}
           alt="YRC volunteers"
         />
 
         <img
-          src="/images/aboutus/yrc volun3.jpg"
+          src="/images/aboutus/yrc volun3.jpg" aria-hidden={slide2 !== 2}
           alt="YRC volunteers"
         />
 
       </div>
 
-      <span className="prev" onClick={prevSlide2}>
+      <span className="sr-only" role="status">Youth Red Cross photo {slide2 + 1} of 3</span>
+      <button type="button" className="prev" aria-label="Previous Youth Red Cross photo" onClick={prevSlide2}>
         &#10094;
-      </span>
+      </button>
 
-      <span className="next" onClick={nextSlide2}>
+      <button type="button" className="next" aria-label="Next Youth Red Cross photo" onClick={nextSlide2}>
         &#10095;
-      </span>
+      </button>
 
     </div>
 
@@ -1606,21 +1521,11 @@ React.useEffect(() => {
   style={{
     display: "flex",
     alignItems: "center",
-    justifyContent: "space-between",
+    justifyContent: "center",
     gap: "2rem",
     flexWrap: "wrap",
   }}
 >
-
-  {/* Left Animation */}
-  <div
-    id="lottie-animation-left"
-    style={{
-      flexShrink: 0,
-      width: "300px",
-      height: "400px",
-    }}
-  ></div>
 
   {/* Content Section */}
   <div
@@ -1666,16 +1571,6 @@ React.useEffect(() => {
     </div>
 
   </div>
-
-  {/* Right Animation */}
-  <div
-    id="lottie-animation-right"
-    style={{
-      flexShrink: 0,
-      width: "300px",
-      height: "400px",
-    }}
-  ></div>
 
 </div>
 
@@ -1963,7 +1858,7 @@ React.useEffect(() => {
         <div className="social-media">
 
           <a
-            href="https://instagram.com/siddharth_magesh"
+            href="https://instagram.com/siddharth_magesh" aria-label="Instagram"
             target="_blank"
             className="social-btn instagram"
           >
@@ -1974,7 +1869,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://github.com/Siddharth-magesh"
+            href="https://github.com/Siddharth-magesh" aria-label="GitHub"
             target="_blank"
             className="social-btn github"
           >
@@ -1985,7 +1880,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://linkedin.com/in/siddharth-magesh-76688a246"
+            href="https://linkedin.com/in/siddharth-magesh-76688a246" aria-label="LinkedIn"
             target="_blank"
             className="social-btn linkedin"
           >
@@ -2019,7 +1914,7 @@ React.useEffect(() => {
         <div className="social-media">
 
           <a
-            href="https://instagram.com/life_of_tarakesh"
+            href="https://instagram.com/life_of_tarakesh" aria-label="Instagram"
             target="_blank"
             className="social-btn instagram"
           >
@@ -2030,7 +1925,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://github.com/Tarakesh-sampath"
+            href="https://github.com/Tarakesh-sampath" aria-label="GitHub"
             target="_blank"
             className="social-btn github"
           >
@@ -2041,7 +1936,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://linkedin.com/in/tarakeshwaran-sampath"
+            href="https://linkedin.com/in/tarakeshwaran-sampath" aria-label="LinkedIn"
             target="_blank"
             className="social-btn linkedin"
           >
@@ -2075,7 +1970,7 @@ React.useEffect(() => {
         <div className="social-media">
 
           <a
-            href="https://instagram.com/_.vishvaa.sh"
+            href="https://instagram.com/_.vishvaa.sh" aria-label="Instagram"
             target="_blank"
             className="social-btn instagram"
           >
@@ -2086,7 +1981,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://github.com/vishvaa-vsk"
+            href="https://github.com/vishvaa-vsk" aria-label="GitHub"
             target="_blank"
             className="social-btn github"
           >
@@ -2097,7 +1992,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://linkedin.com/in/vishvaa-k"
+            href="https://linkedin.com/in/vishvaa-k" aria-label="LinkedIn"
             target="_blank"
             className="social-btn linkedin"
           >
@@ -2131,7 +2026,7 @@ React.useEffect(() => {
         <div className="social-media">
 
           <a
-            href="https://instagram.com/dakshan01_"
+            href="https://instagram.com/dakshan01_" aria-label="Instagram"
             target="_blank"
             className="social-btn instagram"
           >
@@ -2142,7 +2037,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://github.com/Dakshan45"
+            href="https://github.com/Dakshan45" aria-label="GitHub"
             target="_blank"
             className="social-btn github"
           >
@@ -2153,7 +2048,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://linkedin.com/in/dakshan-b-1b9401329"
+            href="https://linkedin.com/in/dakshan-b-1b9401329" aria-label="LinkedIn"
             target="_blank"
             className="social-btn linkedin"
           >
@@ -2187,7 +2082,7 @@ React.useEffect(() => {
         <div className="social-media">
 
           <a
-            href="https://instagram.com/itzmy_steriousgurl"
+            href="https://instagram.com/itzmy_steriousgurl" aria-label="Instagram"
             target="_blank"
             className="social-btn instagram"
           >
@@ -2198,7 +2093,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://github.com/anspriya"
+            href="https://github.com/anspriya" aria-label="GitHub"
             target="_blank"
             className="social-btn github"
           >
@@ -2209,7 +2104,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://linkedin.com/in/andalpriyadharshini-a-b94519297"
+            href="https://linkedin.com/in/andalpriyadharshini-a-b94519297" aria-label="LinkedIn"
             target="_blank"
             className="social-btn linkedin"
           >
@@ -2243,7 +2138,7 @@ React.useEffect(() => {
         <div className="social-media">
 
           <a
-            href="https://instagram.com/sujh__an"
+            href="https://instagram.com/sujh__an" aria-label="Instagram"
             target="_blank"
             className="social-btn instagram"
           >
@@ -2254,7 +2149,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://github.com/Sujhan-64"
+            href="https://github.com/Sujhan-64" aria-label="GitHub"
             target="_blank"
             className="social-btn github"
           >
@@ -2265,7 +2160,7 @@ React.useEffect(() => {
           </a>
 
           <a
-            href="https://linkedin.com/in/sujhan-s-6987han"
+            href="https://linkedin.com/in/sujhan-s-6987han" aria-label="LinkedIn"
             target="_blank"
             className="social-btn linkedin"
           >
@@ -2306,7 +2201,7 @@ React.useEffect(() => {
       <div className="social-media">
 
         <a
-          href="https://facebook.com/rameshkumar"
+          href="https://facebook.com/rameshkumar" aria-label="Facebook"
           target="_blank"
           className="social-btn facebook"
         >
@@ -2317,7 +2212,7 @@ React.useEffect(() => {
         </a>
 
         <a
-          href="https://twitter.com/rameshkumar"
+          href="https://twitter.com/rameshkumar" aria-label="Twitter"
           target="_blank"
           className="social-btn twitter"
         >
@@ -2328,7 +2223,7 @@ React.useEffect(() => {
         </a>
 
         <a
-          href="https://linkedin.com/in/rameshkumar"
+          href="https://linkedin.com/in/rameshkumar" aria-label="LinkedIn"
           target="_blank"
           className="social-btn linkedin"
         >
@@ -2361,7 +2256,7 @@ React.useEffect(() => {
       <div className="social-media">
 
         <a
-          href="https://facebook.com/satishkumar"
+          href="https://facebook.com/satishkumar" aria-label="Facebook"
           target="_blank"
           className="social-btn facebook"
         >
@@ -2372,7 +2267,7 @@ React.useEffect(() => {
         </a>
 
         <a
-          href="https://twitter.com/satishkumar"
+          href="https://twitter.com/satishkumar" aria-label="Twitter"
           target="_blank"
           className="social-btn twitter"
         >
@@ -2383,7 +2278,7 @@ React.useEffect(() => {
         </a>
 
         <a
-          href="https://linkedin.com/in/satishkumar"
+          href="https://linkedin.com/in/satishkumar" aria-label="LinkedIn"
           target="_blank"
           className="social-btn linkedin"
         >
@@ -2416,7 +2311,7 @@ React.useEffect(() => {
       <div className="social-media">
 
         <a
-          href="https://facebook.com/admin3"
+          href="https://facebook.com/admin3" aria-label="Facebook"
           target="_blank"
           className="social-btn facebook"
         >
@@ -2427,7 +2322,7 @@ React.useEffect(() => {
         </a>
 
         <a
-          href="https://twitter.com/admin3"
+          href="https://twitter.com/admin3" aria-label="Twitter"
           target="_blank"
           className="social-btn twitter"
         >
@@ -2438,7 +2333,7 @@ React.useEffect(() => {
         </a>
 
         <a
-          href="https://linkedin.com/in/admin3"
+          href="https://linkedin.com/in/admin3" aria-label="LinkedIn"
           target="_blank"
           className="social-btn linkedin"
         >
@@ -2457,6 +2352,7 @@ React.useEffect(() => {
 </div>
 */}
 
+</main>
 <footer className="lc-footer">
   <div className="lc-footer-content">
     <div className="lc-footer-left">
@@ -2495,10 +2391,10 @@ React.useEffect(() => {
       </div>
       <h4>Follow us on:</h4>
       <div className="lc-social-icons">
-        <a href="https://www.instagram.com/yrc_vec" target="Instagram" rel="noreferrer">
+        <a href="https://www.instagram.com/yrc_vec" aria-label="Instagram" target="Instagram" rel="noreferrer">
           <i className="fab fa-instagram" />
         </a>
-        <a href="https://www.youtube.com/@YouthRedCrossVEC" target="Youtube" rel="noreferrer">
+        <a href="https://www.youtube.com/@YouthRedCrossVEC" aria-label="YouTube" target="Youtube" rel="noreferrer">
           <i className="fab fa-youtube" />
         </a>
       </div>

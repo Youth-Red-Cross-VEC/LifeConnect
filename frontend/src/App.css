@@ -34,3 +34,12 @@
 .read-the-docs {
   color: #888;
 }
+
+/* Administrator collections reuse the existing red/blue management palette. */
+.admin-management h1 { color: #bf0001; font-size: 1.75rem; margin-bottom: 1rem; }
+.admin-management table { width: 100%; border-collapse: collapse; background: white; margin: 1rem 0; }
+.admin-management th { background: #003f88; color: white; text-align: left; }
+.admin-management td, .admin-management th { padding: .75rem; border-bottom: 1px solid #ddd; }
+.admin-management button { background: #003f88; color: white; padding: .5rem .75rem; margin: .25rem; border-radius: 4px; }
+.admin-management button:disabled { opacity: .6; cursor: not-allowed; }
+.admin-management input { padding: .5rem; margin: .5rem; border: 1px solid #ccc; border-radius: 4px; }

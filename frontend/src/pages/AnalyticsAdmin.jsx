@@ -2,21 +2,19 @@ import AdminBase from "./AdminBase";
 import AsyncState from "../components/AsyncState";
 import { useApiData } from "../hooks/useApiData";
 import { api } from "../services/api";
-import { unwrapData } from "../services/unwrap";
+import { unwrapData, unwrapList } from "../services/unwrap";
+import { dashboardMetrics } from "../services/adminMetrics";
 
-const loadAnalytics = async () => {
-  const res = unwrapData(await api.getAdminAnalytics(), "Failed to load analytics data.");
-  return {
-    hospital_count: res.hospital_count || 0,
-    recent_donor_count: res.recent_donor_count || 0,
-    recent_request_count: res.recent_request_count || 0,
-  };
+const loadAnalytics = async (signal) => {
+  const [summary, groups, months] = await Promise.all([api.getAdminAnalytics(signal), api.getDonorGroupStats(signal), api.getMonthlyRequestStats(signal)]);
+  const source = unwrapData(summary, "Unable to load analytics.");
+  return { ...dashboardMetrics(source), groups: unwrapData(groups, "Unable to load donor groups."),
+    months: unwrapList(months, "Unable to load monthly requests."), statuses: source.requests };
 };
-
-const EMPTY_ANALYTICS = { hospital_count: 0, recent_donor_count: 0, recent_request_count: 0 };
+const EMPTY_ANALYTICS = { groups: {}, months: [], statuses: {} };
 
 export default function AnalyticsAdmin() {
-  const { data, isLoading, error } = useApiData(loadAnalytics, {
+  const { data, isLoading, error, reload } = useApiData(loadAnalytics, {
     initial: EMPTY_ANALYTICS,
     errorMessage: "Error connecting to analytics API.",
   });
@@ -122,7 +120,7 @@ export default function AnalyticsAdmin() {
       <div className="analytics-container">
         <h1>Admin Analytics</h1>
 
-        <AsyncState isLoading={isLoading} error={error} loadingText="Loading analytics data...">
+        <AsyncState isLoading={isLoading} error={error} onRetry={reload} loadingText="Loading analytics data..." skeleton="cards">
           <>
             <div className="summary-stats">
               <div className="stat">
@@ -130,39 +128,35 @@ export default function AnalyticsAdmin() {
                 <p>{data.hospital_count}</p>
               </div>
               <div className="stat">
-                <h3>New Donors (Last 30 Days)</h3>
-                <p>{data.recent_donor_count}</p>
+                <h3>Registered Donors</h3>
+                <p>{data.total_donors}</p>
               </div>
               <div className="stat">
-                <h3>Blood Requests (Last 30 Days)</h3>
-                <p>{data.recent_request_count}</p>
+                <h3>Blood Requests</h3>
+                <p>{data.total_requests}</p>
               </div>
             </div>
 
             <div className="analytics-charts">
-              <div className="chart">
+              <section className="chart">
                 <h3>Donor Analytics by Blood Group</h3>
-                <img
-                  src="/images/admin_analytics/donor_analytics_chart.png"
-                  alt="Donor Analytics Chart"
-                />
-              </div>
-
-              <div className="chart">
+                <table><thead><tr><th>Blood Group</th><th>Total Donors</th><th>Active Donors</th></tr></thead>
+                  <tbody>{Object.entries(data.groups).map(([group, counts]) => <tr key={group}><td>{group}</td><td>{counts.total}</td><td>{counts.active}</td></tr>)}</tbody></table>
+                {Object.keys(data.groups).length === 0 && <p>No donor records.</p>}
+              </section>
+              <section className="chart">
                 <h3>Blood Request Status Distribution</h3>
-                <img
-                  src="/images/admin_analytics/blood_request_status.png"
-                  alt="Blood Request Status Chart"
-                />
-              </div>
-
-              <div className="chart">
-                <h3>Response Status Distribution</h3>
-                <img
-                  src="/images/admin_analytics/response_status_distribution.png"
-                  alt="Response Status Distribution Chart"
-                />
-              </div>
+                <table><thead><tr><th>Status</th><th>Requests</th></tr></thead><tbody>
+                  {Object.entries(data.statuses).filter(([key]) => key !== "total").map(([key, count]) => <tr key={key}><td>{key}</td><td>{count}</td></tr>)}
+                </tbody></table>
+              </section>
+              <section className="chart">
+                <h3>Monthly Blood Requests (Last 12 Months)</h3>
+                <table><thead><tr><th>Month</th><th>Requests</th></tr></thead><tbody>
+                  {data.months.map(row => <tr key={`${row.year}-${row.month}`}><td>{row.year}-{String(row.month).padStart(2, "0")}</td><td>{row.count}</td></tr>)}
+                </tbody></table>
+                {data.months.length === 0 && <p>No requests in this period.</p>}
+              </section>
             </div>
           </>
         </AsyncState>

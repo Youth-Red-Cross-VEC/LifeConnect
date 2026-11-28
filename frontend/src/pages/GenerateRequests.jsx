@@ -1,8 +1,10 @@
-import { errorText } from "../services/requests";
+import { connectionErrorText, errorText } from "../services/errors";
+import { phoneError } from "../services/formValidation";
 import { useState, useRef, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useOutletContext } from "react-router-dom";
 import { useGoogleReCaptcha } from "react-google-recaptcha-v3";
 import { api } from "../services/api";
+import { bloodRequestPayload } from "../services/bloodRequestForm";
 
 export default function GenerateRequests() {
   const [form, setForm] = useState({
@@ -19,43 +21,54 @@ export default function GenerateRequests() {
     units_required: "",
   });
 
-  const [suggestions, setSuggestions] = useState([]);
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const submitting = useRef(false);
+  const [lookupOpen, setLookupOpen] = useState(false);
+  const [lookup, setLookup] = useState(null);
+  const [searchAttempt, setSearchAttempt] = useState(0);
+  const { setReceipt } = useOutletContext();
   const { executeRecaptcha } = useGoogleReCaptcha();
   const navigate = useNavigate();
   const suggestionsRef = useRef(null);
 
+  const query = form.hospital_name.trim();
+  const lookupEnabled = lookupOpen && !form.hospital_id && query.length >= 2;
+  const lookupCurrent = lookup?.query === query && lookup.attempt === searchAttempt;
+  const result = lookupEnabled && lookupCurrent ? lookup : null;
+  const searching = lookupEnabled && !result;
+  const suggestions = result?.rows ?? [];
+
   useEffect(() => {
-    const query = form.hospital_name.trim();
-    if (form.hospital_id || query.length < 2) return;
-    let active = true;
+    if (!lookupEnabled || lookupCurrent) return;
+    const controller = new AbortController();
+    const { signal } = controller;
     const timer = setTimeout(async () => {
       try {
-        const rows = await api.getHospitalAutofill(query);
-        if (active) setSuggestions(Array.isArray(rows) ? rows : []);
-      } catch {
-        if (active) setSuggestions([]);
+        const rows = await api.getHospitalAutofill(query, signal);
+        if (signal.aborted) return;
+        setLookup({ query, attempt: searchAttempt, rows: Array.isArray(rows) ? rows : [],
+          error: Array.isArray(rows) ? "" : errorText(rows, "Unable to search hospitals. Please retry.") });
+      } catch (error) {
+        if (!signal.aborted) setLookup({ query, attempt: searchAttempt, rows: [],
+          error: connectionErrorText(error, "Unable to search hospitals. Please retry.") });
       }
     }, 200);
-    return () => { active = false; clearTimeout(timer); };
-  }, [form.hospital_name, form.hospital_id]);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [lookupCurrent, lookupEnabled, query, searchAttempt]);
 
-  // Close suggestions when clicking outside
   useEffect(() => {
-    const handleClick = (e) => {
-      if (suggestionsRef.current && !suggestionsRef.current.contains(e.target)) {
-        setSuggestions([]);
-      }
+    const dismiss = event => {
+      if (!suggestionsRef.current?.contains(event.target)) setLookupOpen(false);
     };
-    document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
   }, []);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
     if (name === "hospital_name") {
-      setSuggestions([]);
+      setLookupOpen(true);
       setForm((prev) => ({ ...prev, hospital_name: value, hospital_id: "", hospital_address: "" }));
     } else {
       setForm((prev) => ({ ...prev, [name]: value }));
@@ -63,47 +76,56 @@ export default function GenerateRequests() {
   };
 
   const selectHospital = (hospital) => {
+    setLookupOpen(false);
     setForm((prev) => ({
       ...prev,
       hospital_name: hospital.hospital_name,
       hospital_id: hospital.id ?? "",
       hospital_address: hospital.address ?? prev.hospital_address,
     }));
-    setSuggestions([]);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting.current) return;
     setError("");
     if (!form.hospital_id) {
       setError("Select a hospital from the search results.");
       return;
     }
+    const contactError = phoneError(form.contact_number);
+    if (contactError) {
+      setError(`Contact number: ${contactError}`);
+      return;
+    }
+    if (!(new Date(form.due_date).getTime() > Date.now())) {
+      setError("Required by: Enter a future date and time.");
+      return;
+    }
+    submitting.current = true;
     setIsLoading(true);
     try {
       // The API answers 201 with the created request (an object with an id), not { success: true }.
       // The token is only checked when the server runs with RECAPTCHA_ENFORCED=true.
       const recaptcha_token = executeRecaptcha ? await executeRecaptcha("blood_request") : undefined;
-      const res = await api.generateBloodRequest({
-        patient_name: form.patient_name, attendant_name: form.attendant_name, blood_group: form.blood_group,
-        hospital_id: form.hospital_id, contact_number: form.contact_number, patient_age: form.patient_age,
-        due_date: form.due_date, request_reason: form.request_reason, units_required: form.units_required, recaptcha_token,
-      });
+      const res = await api.generateBloodRequest(bloodRequestPayload(form, recaptcha_token));
       if (res && res.id) {
-        navigate("/blood-request/confirmation");
+        setReceipt({ ...res, hospital: res.hospital ?? { hospital_address: form.hospital_address } });
+        navigate("/blood-request/confirmation", { replace: true });
       } else {
         // 400/409 carry { detail }; the rate limiter's 429 carries { error }.
         setError(errorText(res, "Failed to submit request. Please try again."));
       }
-    } catch {
-      setError("Server error. Try again.");
+    } catch (error) {
+      setError(connectionErrorText(error, "Could not confirm submission. Check with LifeConnect before submitting again to avoid duplicates."));
     } finally {
+      submitting.current = false;
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="generate-req-wrapper">
+    <main id="main-content" tabIndex={-1} className="generate-req-wrapper">
       <style>{`
         .generate-req-wrapper {
           margin: 0;
@@ -238,14 +260,19 @@ export default function GenerateRequests() {
           box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
         }
 
-        .generate-req-wrapper .autocomplete-suggestions div {
+        .generate-req-wrapper .autocomplete-suggestions button {
+          display: block;
+          width: 100%;
+          border: 0;
+          background: white;
+          text-align: left;
           padding: 10px 12px;
           cursor: pointer;
           font-size: 14px;
           transition: background-color 0.2s;
         }
 
-        .generate-req-wrapper .autocomplete-suggestions div:hover {
+        .generate-req-wrapper .autocomplete-suggestions button:hover {
           background-color: #fff5f5;
         }
 
@@ -343,7 +370,7 @@ export default function GenerateRequests() {
       <h1 className="page-title">Generate Blood Request</h1>
 
       <form onSubmit={handleSubmit}>
-        {error && <div className="alert-error">{error}</div>}
+        {error && <div role="alert" className="alert-error">{error}</div>}
 
         {/* Patient Details */}
         <fieldset>
@@ -353,6 +380,8 @@ export default function GenerateRequests() {
           <input
             type="text"
             id="patient_name"
+            minLength={2}
+            maxLength={100}
             name="patient_name"
             value={form.patient_name}
             onChange={handleChange}
@@ -364,6 +393,7 @@ export default function GenerateRequests() {
           <input
             type="text"
             id="attendant_name"
+            maxLength={100}
             name="attendant_name"
             value={form.attendant_name}
             onChange={handleChange}
@@ -379,7 +409,8 @@ export default function GenerateRequests() {
             value={form.patient_age}
             onChange={handleChange}
             required
-            min="1"
+            min="0"
+            max="150"
             disabled={isLoading}
           />
 
@@ -387,6 +418,7 @@ export default function GenerateRequests() {
           <input
             type="tel"
             id="contact_number"
+            maxLength={48}
             name="contact_number"
             value={form.contact_number}
             onChange={handleChange}
@@ -423,6 +455,8 @@ export default function GenerateRequests() {
           <input
             type="number"
             id="units_required"
+            required
+            max={20}
             name="units_required"
             value={form.units_required}
             onChange={handleChange}
@@ -430,9 +464,10 @@ export default function GenerateRequests() {
             disabled={isLoading}
           />
 
-          <label htmlFor="due_date">Due Date</label>
+          <label htmlFor="due_date">Required By</label>
+          <p>Choose a future date and time in your device's local time.</p>
           <input
-            type="date"
+            type="datetime-local"
             id="due_date"
             name="due_date"
             value={form.due_date}
@@ -444,6 +479,7 @@ export default function GenerateRequests() {
           <label htmlFor="request_reason">Request Reason</label>
           <textarea
             id="request_reason"
+            maxLength={200}
             name="request_reason"
             value={form.request_reason}
             onChange={handleChange}
@@ -457,12 +493,20 @@ export default function GenerateRequests() {
           <legend>Hospital Details</legend>
 
           <label htmlFor="hospital_name">Hospital Name</label>
-          <div className="autocomplete-wrapper" ref={suggestionsRef}>
+          <div className="autocomplete-wrapper" ref={suggestionsRef}
+            onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setLookupOpen(false); }}
+            onKeyDown={event => {
+              if (event.key !== "Escape" || !lookupOpen) return;
+              event.currentTarget.querySelector("input").focus();
+              setLookupOpen(false);
+            }}>
             <input
               type="text"
               id="hospital_name"
+              maxLength={100}
               name="hospital_name"
               value={form.hospital_name}
+              onFocus={() => setLookupOpen(true)}
               onChange={handleChange}
               autoComplete="off"
               required
@@ -472,12 +516,20 @@ export default function GenerateRequests() {
             {suggestions.length > 0 && (
               <div className="autocomplete-suggestions">
                 {suggestions.map((h) => (
-                  <div key={h.id} onMouseDown={() => selectHospital(h)}>
+                  <button type="button" key={h.id} onClick={() => selectHospital(h)} disabled={isLoading}>
                     {h.hospital_name}
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
+            {searching && <p role="status">Searching hospitals...</p>}
+            {result?.error && <div role="alert">{result.error}
+              <button type="button" onClick={() => {
+                suggestionsRef.current?.querySelector("input")?.focus();
+                setSearchAttempt(n => n + 1);
+              }}>Retry hospital search</button>
+            </div>}
+            {result && !result.error && suggestions.length === 0 && <p role="status">No matching hospitals. Try another name.</p>}
           </div>
 
           <label htmlFor="hospital_address">Hospital Address</label>
@@ -498,6 +550,6 @@ export default function GenerateRequests() {
       </form>
 
       <a href="/" className="return-link">Return to Home Page</a>
-    </div>
+    </main>
   );
 }

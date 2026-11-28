@@ -16,6 +16,7 @@ from datetime import datetime, date, timedelta
 
 from app.config import get_settings
 from app.utils.dates import utcnow
+from app.utils import generate_personal_details_id, generate_address_id
 
 
 class DonorRepository:
@@ -128,7 +129,7 @@ class DonorRepository:
         total = count_result.scalar()
 
         # Paginated query
-        query = query.offset(offset).limit(limit).order_by(DonorDetail.created_at.desc())
+        query = query.offset(offset).limit(limit).order_by(DonorDetail.created_at.desc(), DonorDetail.id.asc())
         result = await self.session.execute(query)
         donors = list(result.scalars().all())
 
@@ -156,6 +157,30 @@ class DonorRepository:
         await self.session.merge(donor)
         await self.session.flush()
         return donor
+
+    async def isolate_shared_profile(self, donor: DonorDetail, *, contact: bool, address: bool) -> None:
+        """Copy legacy shared rows before applying this donor's own edits."""
+        for relation, foreign_key, model, new_id, changed in (
+            ("personal_details", "personal_details_id", PersonalDetails, generate_personal_details_id, contact),
+            ("address", "address_id", AddressDetails, generate_address_id, address),
+        ):
+            if not changed:
+                continue
+            others = await self.session.scalar(select(func.count()).select_from(DonorDetail).where(
+                getattr(DonorDetail, foreign_key) == getattr(donor, foreign_key), DonorDetail.id != donor.id,
+            ))
+            if others:
+                original = getattr(donor, relation)
+                values = {column.name: getattr(original, column.name) for column in model.__table__.columns
+                          if column.name not in {"id", "created_at", "updated_at"}}
+                owned = model(id=new_id(), **values)
+                self.session.add(owned)
+                await self.session.flush([owned])
+                # Change the FK directly: legacy rows violate the ORM's singular reverse
+                # relationship, whose back-population could disassociate another donor.
+                setattr(donor, foreign_key, owned.id)
+                await self.session.flush()
+                await self.session.refresh(donor, [relation])
 
     async def update_last_login(self, donor_id: str) -> None:
         """Update donor's last login time."""
@@ -212,6 +237,7 @@ class DonorRepository:
             .where(
                 and_(
                     DonorDetail.is_available == False,
+                    DonorDetail.availability_paused == False,
                     DonorDetail.active_status == True,
                     DonorDetail.last_donated_date.isnot(None),
                     DonorDetail.last_donated_date <= cutoff_date,

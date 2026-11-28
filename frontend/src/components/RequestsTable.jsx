@@ -1,3 +1,4 @@
+import TableScroll from "./TableScroll";
 import { Fragment, useState } from "react";
 import AsyncState from "./AsyncState";
 import RequestDetails from "./RequestDetails";
@@ -12,6 +13,8 @@ export default function RequestsTable({
   tableClass,
   emptyText,
   renderExtra,
+  onRetry,
+  actionsBusy = false,
 }) {
   const [openId, setOpenId] = useState(null);
 
@@ -19,10 +22,13 @@ export default function RequestsTable({
     <AsyncState
       isLoading={isLoading}
       error={error}
+      onRetry={onRetry}
       isEmpty={requests.length === 0}
       loadingText="Loading requests..."
+      skeleton="table"
       emptyText={emptyText}
     >
+      <TableScroll label="Blood requests table">
       <table className={tableClass}>
         <thead>
           <tr>
@@ -38,6 +44,7 @@ export default function RequestsTable({
         <tbody>
           {requests.map((request) => {
             const isOpen = openId === request.id;
+            const detailsId = `request-details-${request.id}`;
             return (
               <Fragment key={request.id}>
                 <tr>
@@ -51,6 +58,9 @@ export default function RequestsTable({
                     <button
                       className="view-btn"
                       type="button"
+                      disabled={actionsBusy}
+                      aria-expanded={isOpen}
+                      aria-controls={isOpen ? detailsId : undefined}
                       onClick={() => setOpenId(isOpen ? null : request.id)}
                     >
                       {isOpen ? "Hide Details" : "View Details"}
@@ -60,8 +70,10 @@ export default function RequestsTable({
                 {isOpen && (
                   <tr className="details-row open">
                     <td colSpan={7}>
-                      <RequestDetails requestId={request.id} />
-                      {renderExtra?.(request)}
+                      <div className="request-detail-panel" id={detailsId}>
+                        <RequestDetails requestId={request.id} />
+                        {renderExtra?.(request)}
+                      </div>
                     </td>
                   </tr>
                 )}
@@ -70,6 +82,7 @@ export default function RequestsTable({
           })}
         </tbody>
       </table>
+        </TableScroll>
     </AsyncState>
   );
 }

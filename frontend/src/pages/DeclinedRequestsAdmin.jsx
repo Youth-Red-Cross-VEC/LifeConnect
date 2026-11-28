@@ -1,17 +1,12 @@
 import AdminBase from "./AdminBase";
 import RequestsTable from "../components/RequestsTable";
-import { useApiData } from "../hooks/useApiData";
+import { useRequestList } from "../hooks/useRequestList";
+import RequestPagination from "../components/RequestPagination";
 import { api } from "../services/api";
-import { unwrapList } from "../services/unwrap";
-
-const loadDeclined = async () =>
-  unwrapList(await api.getDeclinedRequests(), "Failed to load declined requests.");
 
 export default function DeclinedRequestsAdmin() {
-  const { data: requests, isLoading, error } = useApiData(loadDeclined, {
-    initial: [],
-    errorMessage: "Server error. Could not load declined requests.",
-  });
+  const list = useRequestList(api.getDeclinedRequests, true);
+  const { data: requests, isLoading, error, reload } = list;
 
   return (
     <AdminBase active="declined-requests">
@@ -81,16 +76,18 @@ export default function DeclinedRequestsAdmin() {
         }
       `}</style>
 
-      <main className="declined-requests-main">
+      <section className="declined-requests-main">
         <h1>Declined Blood Requests</h1>
         <RequestsTable
           requests={requests}
           isLoading={isLoading}
           error={error}
+          onRetry={reload}
           tableClass="declined-requests-table"
           emptyText="No declined requests found."
         />
-      </main>
+        <RequestPagination {...list} />
+      </section>
     </AdminBase>
   );
 }

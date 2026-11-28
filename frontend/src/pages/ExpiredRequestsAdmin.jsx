@@ -2,24 +2,19 @@ import { useState } from "react";
 import AdminBase from "./AdminBase";
 import RequestsTable from "../components/RequestsTable";
 import CloseRequestForm from "../components/CloseRequestForm";
-import { useApiData } from "../hooks/useApiData";
+import { useRequestList } from "../hooks/useRequestList";
+import RequestPagination from "../components/RequestPagination";
 import { api } from "../services/api";
-import { removeRequestById } from "../services/requests";
-import { unwrapList } from "../services/unwrap";
-
-const loadExpired = async () =>
-  unwrapList(await api.getExpiredRequests(), "Failed to load expired requests.");
 
 export default function ExpiredRequestsAdmin() {
-  const { data: requests, setData: setRequests, isLoading, error } = useApiData(loadExpired, {
-    initial: [],
-    errorMessage: "Server error. Could not load expired requests.",
-  });
+  const list = useRequestList(api.getExpiredRequests, true);
+  const { data: requests, isLoading, error, reload } = list;
   const [message, setMessage] = useState("");
+  const [closing, setClosing] = useState(false);
 
-  const handleClosed = (requestId, text) => {
+  const handleClosed = (text) => {
     setMessage(`✅ ${text}`);
-    setRequests((prev) => removeRequestById(prev, requestId));
+    list.refreshAfterRemoval();
   };
 
   return (
@@ -114,22 +109,25 @@ export default function ExpiredRequestsAdmin() {
         .details-inner-table td { padding: 6px 8px; border: 1px solid #eee; font-size: 14px; }
       `}</style>
 
-      <main className="expired-requests-main">
+      <section className="expired-requests-main">
         <h1>Expired Blood Requests</h1>
         {message && (
-          <p style={{ textAlign: "center", color: "#28a745", marginBottom: "12px" }}>{message}</p>
+          <p role="status" style={{ textAlign: "center", color: "#28a745", marginBottom: "12px" }}>{message}</p>
         )}
         <RequestsTable
           requests={requests}
+          actionsBusy={closing}
           isLoading={isLoading}
           error={error}
+          onRetry={reload}
           tableClass="expired-requests-table"
           emptyText="No expired requests."
           renderExtra={(request) => (
-            <CloseRequestForm requestId={request.id} onClosed={handleClosed} />
+            <CloseRequestForm requestId={request.id} unitsRequired={request.units_required} onClosed={handleClosed} onReload={reload} onBusyChange={setClosing} />
           )}
         />
-      </main>
+        <RequestPagination {...list} isLoading={isLoading || closing} />
+      </section>
     </AdminBase>
   );
 }

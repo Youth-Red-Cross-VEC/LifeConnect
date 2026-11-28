@@ -1,64 +1,10 @@
-import { useState } from "react";
+import PublicHeader from "../components/PublicHeader";
 
 export default function Landing() {
-  const [navOpen, setNavOpen] = useState(false);
-
   return (
     <>
       <style>{`
         @import url('https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css');
-
-        .lc-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          background: white;
-          padding: 12px 28px;
-          box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-          position: sticky;
-          top: 0;
-          z-index: 100;
-        }
-
-        .lc-logo {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          text-decoration: none;
-          color: #8b0000;
-          font-weight: 800;
-          font-size: 1.3rem;
-          font-family: "Raleway", sans-serif;
-        }
-
-        .lc-logo img { width: 44px; height: 44px; object-fit: contain; }
-
-        .lc-nav-toggle {
-          display: none;
-          background: none;
-          border: none;
-          font-size: 1.5rem;
-          cursor: pointer;
-          color: #8b0000;
-        }
-
-        .lc-nav-links {
-          display: flex;
-          list-style: none;
-          gap: 28px;
-          margin: 0;
-          padding: 0;
-        }
-
-        .lc-nav-links a {
-          text-decoration: none;
-          color: #333;
-          font-size: 15px;
-          font-weight: 600;
-          transition: color 0.2s;
-        }
-
-        .lc-nav-links a:hover { color: #8b0000; }
 
         /* Hero */
         .lc-hero {
@@ -125,7 +71,7 @@ export default function Landing() {
 
         .lc-gift-text { flex: 1; min-width: 280px; }
 
-        .lc-gift-text h3 {
+        .lc-gift-text h2 {
           font-size: 1.8rem;
           font-weight: 700;
           color: #1a1a1a;
@@ -290,23 +236,6 @@ export default function Landing() {
 
         /* Mobile nav */
         @media (max-width: 768px) {
-          .lc-nav-toggle { display: block; }
-
-          .lc-nav-links {
-            display: ${navOpen ? "flex" : "none"};
-            position: fixed;
-            top: 0;
-            right: 0;
-            height: 100%;
-            width: 240px;
-            background: white;
-            flex-direction: column;
-            padding: 70px 28px 28px;
-            box-shadow: -4px 0 20px rgba(0,0,0,0.15);
-            z-index: 200;
-            gap: 22px;
-          }
-
           .lc-hero { flex-direction: column; padding: 40px 24px; text-align: center; }
           .lc-hero-text { position: static; min-height: auto; display: flex; flex-direction: column; gap: 4px; }
           .lc-hero-text .line1, .lc-hero-text .line2, .lc-hero-text .line3 { position: static; font-size: 1.8rem; }
@@ -317,46 +246,15 @@ export default function Landing() {
         }
       `}</style>
 
-      {/* Header */}
-      <header className="lc-header">
-        <a href="/" className="lc-logo">
-          <img src="/images/index/LifeConnect_Logo.png" alt="Life Connect Logo" />
-          Life Connect
-        </a>
-
-        <button
-          className="lc-nav-toggle"
-          onClick={() => setNavOpen(!navOpen)}
-          aria-label="Toggle navigation"
-        >
-          ☰
-        </button>
-
-        <nav>
-          <ul className="lc-nav-links" style={{ display: navOpen ? "flex" : undefined }}>
-            <li><a href="/donor/query">Queries</a></li>
-            <li><a href="/about">About Us</a></li>
-            <li><a href="/admin/login">Admin Login</a></li>
-            <li><a href="/donor/login">Donor Login</a></li>
-            <li><a href="/blood-banks">Blood Bank</a></li>
-          </ul>
-        </nav>
-
-        {navOpen && (
-          <div
-            style={{ position: "fixed", inset: 0, zIndex: 150, background: "rgba(0,0,0,0.3)" }}
-            onClick={() => setNavOpen(false)}
-          />
-        )}
-      </header>
-
+      <PublicHeader />
+      <main id="main-content" tabIndex={-1}>
       {/* Hero Section */}
       <section className="lc-hero">
-        <div className="lc-hero-text">
+        <h1 className="lc-hero-text">
           <span className="line1">Join the</span>
           <span className="line2">Life-Saving</span>
           <span className="line3">Movement</span>
-        </div>
+        </h1>
         <div className="lc-hero-image">
           <img src="/images/index/blood-donation.png" alt="Blood Donation" />
         </div>
@@ -366,7 +264,7 @@ export default function Landing() {
       <section className="lc-gift">
         <div className="lc-gift-content">
           <div className="lc-gift-text">
-            <h3>Bridging the Gap Between Hope and Help</h3>
+            <h2>Bridging the Gap Between Hope and Help</h2>
             <p>
               Give blood, ignite a life! Be the light in someone&apos;s dark. A single
               drop can create a ripple of hope, your kindness today saves a
@@ -403,6 +301,7 @@ export default function Landing() {
         </div>
       </section>
 
+      </main>
       {/* Footer */}
       <footer className="lc-footer">
         <div className="lc-footer-content">
@@ -441,10 +340,10 @@ export default function Landing() {
             </div>
             <h4>Follow us on:</h4>
             <div className="lc-social-icons">
-              <a href="https://www.instagram.com/yrc_vec" target="Instagram" rel="noreferrer">
+              <a href="https://www.instagram.com/yrc_vec" aria-label="Instagram" target="Instagram" rel="noreferrer">
                 <i className="fab fa-instagram" />
               </a>
-              <a href="https://www.youtube.com/@YouthRedCrossVEC" target="Youtube" rel="noreferrer">
+              <a href="https://www.youtube.com/@YouthRedCrossVEC" aria-label="YouTube" target="Youtube" rel="noreferrer">
                 <i className="fab fa-youtube" />
               </a>
             </div>

@@ -8,10 +8,12 @@ export const queryApi = {
       body: data,
     }),
 
-  getQueries: (params) => {
+  getMyQueries: (signal) => request("/api/v1/queries/my-queries", { signal }),
+
+  getQueries: (params, signal) => {
     const query = new URLSearchParams(params || {}).toString();
     return request(`/api/v1/queries/${query ? `?${query}` : ""}`, {
-      method: "GET",
+      method: "GET", signal,
     }, "/admin/login");
   },
 

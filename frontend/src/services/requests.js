@@ -7,14 +7,7 @@ export function removeRequestById(requests, requestId) {
 
 // Text for an error body from the API client. FastAPI sends `detail` as a string for
 // application errors and as an array of { msg, loc } objects for validation errors.
-export function errorText(res, fallback) {
-  const detail = res?.detail;
-  if (typeof detail === "string" && detail) return detail;
-  if (Array.isArray(detail) && detail.length) {
-    return detail.map((item) => item?.msg).filter((msg) => typeof msg === "string" && msg).join("; ") || fallback;
-  }
-  return [res?.message, res?.error].find((msg) => typeof msg === "string" && msg) || fallback;
-}
+export { errorText } from "./errors.js";
 
 // "DON-1, DON-2" -> ["DON-1", "DON-2"]; blanks and the legacy placeholder "None" are dropped.
 export function parseDonorIds(text) {

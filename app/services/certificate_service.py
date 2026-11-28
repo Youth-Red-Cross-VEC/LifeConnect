@@ -180,11 +180,16 @@ class CertificateService:
         with template:
             draw = ImageDraw.Draw(template)
             font = self._load_font(25)
-            for text, position in [
-                (donor_name, (328, 187)), (donation_date, (215, 417)),
-                (blood_group, (675, 188)), (location, (267, 455)),
-            ]:
-                draw.text(position, str(text), font=font, fill="black")
+            fields = [
+                (donor_name, (328, 187), (665, 230)), (donation_date, (215, 417), (700, 450)),
+                (blood_group, (675, 188), (880, 235)), (location, (267, 455), (870, 490)),
+            ]
+            for text, position, limit in fields:
+                left, top, right, bottom = draw.textbbox(position, text, font=font)
+                if min(left, top) < 0 or right > min(limit[0], template.width) or bottom > min(limit[1], template.height):
+                    return self._create_simple_certificate(donor_name, donation_date, blood_group, location)
+            for text, position, _ in fields:
+                draw.text(position, text, font=font, fill="black")
             return self._publish_certificate("png", lambda stream: template.save(stream, format="PNG"))
 
     def _publish_certificate(self, extension: str, write: Callable[[IO[bytes]], object]) -> str:
@@ -213,17 +218,12 @@ class CertificateService:
         location: str,
     ) -> str:
         """Create a simple certificate when template is not available."""
-        # Create a new white image
-        width, height = 800, 600
-        image = Image.new("RGB", (width, height), "white")
-        draw = ImageDraw.Draw(image)
+        width = 800
         self._ensure_output_dir()
-
         font = self._load_font(25)
         
         # Draw title
         title = "BLOOD DONATION CERTIFICATE"
-        draw.text((width // 2 - 150, 50), title, font=font, fill="darkred")
         
         # Draw content
         lines = [
@@ -238,12 +238,25 @@ class CertificateService:
             "Thank you for saving lives!",
         ]
         
-        y_position = 150
+        # Wrap by rendered width, including long IDs or names without spaces.
+        wrapped = []
         for line in lines:
-            draw.text((100, y_position), line, font=font, fill="black")
-            y_position += 40
-        
-        with image:
+            remainder = line
+            while font.getlength(remainder) > width - 204:
+                end = 1
+                while end < len(remainder) and font.getlength(remainder[:end + 1]) <= width - 204:
+                    end += 1
+                break_at = remainder.rfind(" ", 0, end + 1)
+                end = break_at if break_at > 0 else end
+                wrapped.append(remainder[:end])
+                remainder = remainder[end:].lstrip(" ")
+            wrapped.append(remainder)
+
+        with Image.new("RGB", (width, max(600, 190 + len(wrapped) * 40)), "white") as image:
+            draw = ImageDraw.Draw(image)
+            draw.text(((width - font.getlength(title)) / 2, 50), title, font=font, fill="darkred")
+            for index, line in enumerate(wrapped):
+                draw.text((100, 150 + index * 40), line, font=font, fill="black")
             return self._publish_certificate("png", lambda stream: image.save(stream, format="PNG"))
 
     def _generate_placeholder(self, donor_name: str, donation_date: str, blood_group: str, location: str) -> str:

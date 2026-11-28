@@ -4,19 +4,15 @@ import AsyncState from "../components/AsyncState";
 import { useApiData } from "../hooks/useApiData";
 import { api } from "../services/api";
 import { unwrapData } from "../services/unwrap";
+import { dashboardMetrics } from "../services/adminMetrics";
 
 // FastAPI returns { requests: { total, pending, ... }, donors: { active, total }, hospitals: { total } }
-const loadDashboard = async () => {
-  const res = unwrapData(await api.getAdminDashboardData(), "Failed to load dashboard data.");
+const loadDashboard = async (signal) => {
+  const [metrics, account] = await Promise.all([api.getAdminDashboardData(signal), api.getAdminProfile(signal)]);
+  const res = unwrapData(metrics, "Failed to load dashboard data.");
+  const profile = unwrapData(account, "Failed to load your administrator profile.");
   return {
-    admin_name: res.admin_name || "Admin",
-    active_donors_count: res.donors?.active ?? res.donors?.total ?? res.active_donors_count ?? 0,
-    total_requests: res.requests?.total ?? res.total_requests ?? 0,
-    notifications: {
-      Pending: res.requests?.pending || 0,
-      Expired: res.requests?.expired || 0,
-      Declined: res.requests?.declined || 0,
-    },
+    ...dashboardMetrics(res), admin_name: profile.username, role: profile.role,
   };
 };
 
@@ -28,7 +24,7 @@ const EMPTY_DASHBOARD = {
 };
 
 export default function AdminDashboard() {
-  const { data, isLoading, error } = useApiData(loadDashboard, {
+  const { data, isLoading, error, reload } = useApiData(loadDashboard, {
     initial: EMPTY_DASHBOARD,
     errorMessage: "Error connecting to dashboard API.",
   });
@@ -169,15 +165,16 @@ export default function AdminDashboard() {
         }
       `}</style>
 
-      <main className="dashboard">
+      <section className="dashboard">
         {/* GREETING */}
         <div className="greeting">
-          <Link to="/admin/privacy">Review erasure requests</Link>
-          <h1>Welcome, {data.admin_name}</h1>
+          {!isLoading && !error && data.role === "super_admin" && <Link to="/admin/privacy">Review erasure requests</Link>}
+          <p><Link to="/admin/accounts">Administrator accounts</Link> · <Link to="/admin/certificates">Manage certificates</Link></p>
+          <h1>{isLoading || error ? "Administrator dashboard" : `Welcome, ${data.admin_name}`}</h1>
           <p>LifeConnect Admin Dashboard</p>
         </div>
 
-        <AsyncState isLoading={isLoading} error={error} loadingText="Loading dashboard metrics...">
+        <AsyncState isLoading={isLoading} error={error} onRetry={reload} loadingText="Loading dashboard metrics..." skeleton="cards">
           <>
             {/* STATS */}
             <div className="card-container">
@@ -265,7 +262,7 @@ export default function AdminDashboard() {
             </div>
           </>
         </AsyncState>
-      </main>
+      </section>
     </AdminBase>
   );
 }

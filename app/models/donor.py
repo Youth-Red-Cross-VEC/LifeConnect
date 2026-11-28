@@ -1,4 +1,4 @@
-from sqlalchemy import String, Boolean, Integer, DateTime, Date, Time, ForeignKey, Index, func
+from sqlalchemy import String, Boolean, Integer, DateTime, Date, Time, ForeignKey, Index, func, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin
 from datetime import datetime, date, time
@@ -91,6 +91,10 @@ class DonorDetail(Base, TimestampMixin):
     # donation cooldown sets is_available. Notifying donors must respect both.
     is_available: Mapped[bool] = mapped_column(
         Boolean, default=True, nullable=False, index=True
+    )
+    # Explicit donor opt-out must survive scheduled cooldown reactivation.
+    availability_paused: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, server_default=false()
     )
     authentication_id: Mapped[str] = mapped_column(
         String(36), unique=True, nullable=False

@@ -5,6 +5,7 @@ from app.core.request_status import BloodRequestStatus, sources_for
 from app.models.blood_request import BloodRequestDetails, ResponseDetails
 from typing import Optional, List
 from datetime import date
+from app.utils.dates import utcnow
 
 
 class BloodRequestRepository:
@@ -38,7 +39,7 @@ class BloodRequestRepository:
             select(BloodRequestDetails)
             .options(selectinload(BloodRequestDetails.hospital))
             .where(BloodRequestDetails.status == BloodRequestStatus(status).value)
-            .order_by(BloodRequestDetails.due_date.asc())
+            .order_by(BloodRequestDetails.due_date.asc(), BloodRequestDetails.id.asc())
             .offset(offset)
             .limit(limit)
         )
@@ -153,6 +154,8 @@ class BloodRequestRepository:
             )
             .values(**values)
         )
+        if target == BloodRequestStatus.APPROVED:
+            stmt = stmt.where(BloodRequestDetails.due_date > utcnow())
         result = await self.session.execute(stmt)
         if result.rowcount != 1:
             return False
@@ -179,6 +182,7 @@ class BloodRequestRepository:
                 )
             )
             .values(status=BloodRequestStatus.EXPIRED.value)
+            .execution_options(synchronize_session="fetch")
         )
         result = await self.session.execute(stmt)
         return result.rowcount

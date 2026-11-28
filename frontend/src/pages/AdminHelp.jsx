@@ -100,7 +100,7 @@ export default function AdminHelp() {
         }
       `}</style>
 
-            <div className="help-page">
+            <main id="main-content" tabIndex={-1} className="help-page">
                 <header className="help-header">
                     <div className="sitename">LifeConnect</div>
                     <a href="/admin/dashboard" className="back-to-dashboard">
@@ -195,7 +195,7 @@ export default function AdminHelp() {
                         <p>Developer 3: +1122334455, dev3@example.com</p>
                     </div>
                 </section>
-            </div>
+            </main>
         </>
     );
 }

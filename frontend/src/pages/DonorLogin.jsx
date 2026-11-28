@@ -1,8 +1,9 @@
-import { errorText } from "../services/requests";
-import { useState, useCallback } from "react";
+import { connectionErrorText, errorText } from "../services/errors";
+import { passwordLengthError } from "../services/formValidation";
+import { useState, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useGoogleReCaptcha } from "react-google-recaptcha-v3";
-import { api, setToken, setUserType, setUserId, setUsername } from "../services/api";
+import { api, logout, setToken, setUserType, setUserId, setUsername } from "../services/api";
 
 const recaptchaConfigured = Boolean(import.meta.env.VITE_RECAPTCHA_SITE_KEY);
 
@@ -13,9 +14,12 @@ export default function DonorLogin() {
   });
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const submitting = useRef(false);
+  const [logoutPending, setLogoutPending] = useState(false);
+  const [logoutFailed, setLogoutFailed] = useState(false);
   const { executeRecaptcha } = useGoogleReCaptcha();
   const navigate = useNavigate();
-  const { state } = useLocation();
+  const { state, search } = useLocation();
 
   const handleChange = (e) => {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
@@ -23,11 +27,18 @@ export default function DonorLogin() {
 
   const handleSubmit = useCallback(async (e) => {
     e.preventDefault();
+    if (submitting.current) return;
     setError("");
+    const passwordError = passwordLengthError(form.password);
+    if (passwordError) {
+      setError(passwordError);
+      return;
+    }
     if (recaptchaConfigured && !executeRecaptcha) {
       setError("reCAPTCHA not ready. Please wait and try again.");
       return;
     }
+    submitting.current = true;
     setIsLoading(true);
     try {
       const token = recaptchaConfigured ? await executeRecaptcha("donor_login") : undefined;
@@ -41,24 +52,43 @@ export default function DonorLogin() {
         setUserType("donor");
         setUserId(res.user_id || "");
         setUsername(res.username || "");
-        navigate("/donor/dashboard");
+        const destination = state?.from?.pathname;
+        navigate(destination?.startsWith("/donor/") && !destination.includes("//")
+          ? destination : "/donor/dashboard", { replace: true });
       } else {
         setError(errorText(res, "Invalid credentials"));
       }
-    } catch {
-      setError("Server error. Try again.");
+    } catch (error) {
+      setError(connectionErrorText(error, "Could not sign in. Check your connection and try again."));
     } finally {
+      submitting.current = false;
       setIsLoading(false);
     }
-  }, [executeRecaptcha, form, navigate]);
+  }, [executeRecaptcha, form, navigate, state]);
+
+  const retryLogout = async () => {
+    if (submitting.current) return;
+    submitting.current = true;
+    setLogoutPending(true);
+    try {
+      await logout();
+      setLogoutFailed(false);
+      navigate("/donor/login", { replace: true, state: { loggedOut: true } });
+    } catch {
+      setLogoutFailed(true);
+    } finally {
+      submitting.current = false;
+      setLogoutPending(false);
+    }
+  };
 
   return (
-    <div className="donor-login-wrapper">
+    <main id="main-content" tabIndex={-1} className="donor-login-wrapper">
       <style>{`
         .donor-login-wrapper {
           font-family: Arial, Helvetica, sans-serif;
-          height: 100vh;
-          width: 100vw;
+          min-height: max(100svh, 650px);
+          width: 100%;
           justify-content: flex-end;
           align-items: center;
           display: flex;
@@ -220,7 +250,7 @@ export default function DonorLogin() {
           z-index: 5;
         }
 
-        .donor-login-wrapper .top-right-btn a {
+        .donor-login-wrapper a.top-right-btn {
           color: white;
           text-decoration: none;
         }
@@ -379,10 +409,10 @@ export default function DonorLogin() {
           }
 
           .donor-login-wrapper .container {
-            width: 350px;
+            width: min(43%, 350px);
             bottom: auto;
-            top: 20%;
-            right: 10%;
+            top: 18%;
+            right: 5%;
           }
 
           .donor-login-wrapper .container::before {
@@ -394,11 +424,11 @@ export default function DonorLogin() {
           }
 
           .donor-login-wrapper .red-shape-content {
-            width: 90%;
-            left: 50%;
-            top: 10%;
+            width: min(42%, 380px);
+            left: 5%;
+            top: 16%;
             text-align: center;
-            transform: translateX(-50%);
+            transform: none;
           }
 
           .donor-login-wrapper .red-shape-content h3,
@@ -463,9 +493,7 @@ export default function DonorLogin() {
       </nav>
 
       {/* Button linking back to the home page */}
-      <button className="top-right-btn">
-        <a href="/">Return to Home Page</a>
-      </button>
+      <a className="top-right-btn" href="/">Return to Home Page</a>
 
       {/* Section for signup information and image */}
       <div className="red-shape-content">
@@ -487,7 +515,16 @@ export default function DonorLogin() {
 
       {/* Login form container */}
       <div className="container">
-        {error && <div className="error-alert">{error}</div>}
+        {error && <div role="alert" className="error-alert">{error}</div>}
+        {(state?.logoutFailed || logoutFailed) && <div role="alert">
+          This device has cleared your sign-in details, but server sign-out could not be confirmed. Retry before leaving a shared device.
+          <button type="button" disabled={logoutPending || isLoading} onClick={retryLogout}>
+            {logoutPending ? "Signing out..." : "Retry sign-out"}
+          </button>
+        </div>}
+        {state?.loggedOut && <p role="status">Signed out successfully.</p>}
+        {state?.from && <p role="status">Please sign in to continue.</p>}
+        {new URLSearchParams(search).get("reason") === "session-expired" && <p role="status">Your session has expired. Please sign in again.</p>}
         {state?.passwordReset && <p role="status">Password reset successful. Sign in with your new password.</p>}
 
         <h2>Donor Login</h2>
@@ -495,34 +532,37 @@ export default function DonorLogin() {
           <label htmlFor="donor-email">Email:</label>
           <input
             type="email"
+            autoComplete="username"
+            maxLength={100}
             id="donor-email"
             name="email"
             value={form.email}
             onChange={handleChange}
             placeholder="Enter your email"
             required
-            disabled={isLoading}
+            disabled={isLoading || logoutPending}
           />
 
           <label htmlFor="donor-password">Password:</label>
           <input
             type="password"
+            autoComplete="current-password"
             id="donor-password"
             name="password"
             value={form.password}
             onChange={handleChange}
             placeholder="Enter your password"
             required
-            disabled={isLoading}
+            disabled={isLoading || logoutPending}
           />
 
-          <button type="submit" disabled={isLoading}>
+          <button type="submit" disabled={isLoading || logoutPending}>
             {isLoading ? "Logging in…" : "Login"}
           </button>
         </form>
         <br />
         <a href="/donor/forgot-password" id="donor-fp">Forget Password</a>
       </div>
-    </div>
+    </main>
   );
 }

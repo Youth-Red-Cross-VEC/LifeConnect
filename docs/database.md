@@ -118,6 +118,7 @@ transitions are defined in `app/core/request_status.py`.
 | blood_group | VARCHAR(10) | no | indexed |
 | active_status | BOOLEAN | no | indexed |
 | is_available | BOOLEAN | no | indexed |
+| availability_paused | BOOLEAN | no |  |
 | authentication_id | VARCHAR(36) | no | unique |
 | last_donated_date | DATETIME | yes |  |
 | number_of_times_donated | INTEGER | no |  |

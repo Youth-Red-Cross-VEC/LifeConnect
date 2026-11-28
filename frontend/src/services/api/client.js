@@ -1,10 +1,9 @@
 // Shared client instance for every API module.
-// In Docker: VITE_API_URL is "" so requests go to same origin (nginx proxies /api/* → api:8000)
-// In local dev: VITE_API_URL is "http://localhost:8000" for direct access
+// Production defaults to the same-origin /api proxy. Local development can reach FastAPI directly.
 import { createHttpClient } from "../http.js";
 import { session } from "../session.js";
 
-const BASE_URL = import.meta.env?.VITE_API_URL ?? "http://localhost:8000";
+const BASE_URL = import.meta.env?.VITE_API_URL ?? (import.meta.env?.PROD ? "" : "http://localhost:8000");
 
 const http = createHttpClient({ baseUrl: BASE_URL, session });
 

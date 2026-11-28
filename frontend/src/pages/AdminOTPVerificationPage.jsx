@@ -24,7 +24,7 @@ const AdminOTPVerificationPage = () => {
   };
 
   return (
-    <div className="center">
+    <main id="main-content" tabIndex={-1} className="center">
       <div className="card narrow">
         <h2 className="title">OTP Verification</h2>
         <p className="muted center-text">
@@ -57,7 +57,7 @@ const AdminOTPVerificationPage = () => {
           <Link to="/admin/forgot-password" onClick={() => setReset(null)}>Request a new code</Link>
         </div>
       </div>
-    </div>
+    </main>
   );
 };
 

@@ -1,29 +1,20 @@
-import { errorText } from "../services/requests";
-import { useState } from "react";
+import TableScroll from "../components/TableScroll";
+import { connectionErrorText, errorText } from "../services/errors";
+import { useRef, useState } from "react";
 import AdminBase from "./AdminBase";
 import AsyncState from "../components/AsyncState";
-import { useApiData } from "../hooks/useApiData";
+import { usePagedData } from "../hooks/usePagedData";
+import AdminPagination from "../components/AdminPagination";
 import { api } from "../services/api";
-import { unwrapList } from "../services/unwrap";
-
-const loadQueries = async () => {
-  const res = await api.getQueries();
-  // The list endpoint answers { items: [...] }; older responses were a bare array.
-  return unwrapList(res?.items ?? res, "Failed to load queries.");
-};
 
 export default function QueryPageAdmin() {
-  const {
-    data: queries,
-    setData: setQueries,
-    isLoading,
-    error,
-  } = useApiData(loadQueries, {
-    initial: [],
-    errorMessage: "Server error. Could not load queries.",
-  });
+  const list = usePagedData(api.getQueries);
+  const { isLoading, error, reload } = list;
+  const queries = list.data.items;
   const [responses, setResponses] = useState({});
   const [actionMsg, setActionMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
 
   const handleChange = (queryId, value) => {
     setResponses((prev) => ({ ...prev, [queryId]: value }));
@@ -31,27 +22,29 @@ export default function QueryPageAdmin() {
 
   const handleSubmit = async (e, queryId) => {
     e.preventDefault();
+    if (inFlight.current) return;
     setActionMsg("");
     const responseText = responses[queryId]?.trim();
     if (!responseText) {
       setActionMsg("❌ Please type a response before submitting.");
       return;
     }
+    inFlight.current = true; setBusy(true);
     try {
       const res = await api.replyToQuery(queryId, {
         admin_response: responseText,
       });
-      if (res && res.id) {
+      if (res?.id === queryId && typeof res.admin_response === "string" && !res.detail && !res.error) {
         setActionMsg(`✅ Response submitted for query #${queryId}.`);
-        setQueries((prev) =>
-          prev.map((q) => (q.id === queryId ? { ...q, admin_response: responseText } : q))
-        );
+        list.setData(previous => ({ ...previous, items: previous.items.map(query => query.id === queryId ? res : query) }));
         setResponses((prev) => ({ ...prev, [queryId]: "" }));
       } else {
         setActionMsg(`❌ ${errorText(res, "Failed to submit response.")}`);
       }
-    } catch {
-      setActionMsg("❌ Server error submitting response.");
+    } catch (error) {
+      setActionMsg(`❌ ${connectionErrorText(error, "Could not confirm the reply. Reload queries before trying again.")}`);
+    } finally {
+      inFlight.current = false; setBusy(false);
     }
   };
 
@@ -136,20 +129,22 @@ export default function QueryPageAdmin() {
         }
       `}</style>
 
-      <main className="query-admin-main">
+      <section className="query-admin-main">
         <h1>Admin Query Management</h1>
         {actionMsg && (
-          <p style={{ textAlign: "center", color: actionMsg.startsWith("❌") ? "#c82333" : "#28a745", marginBottom: "12px" }}>
+          <p role={actionMsg.startsWith("❌") ? "alert" : "status"} style={{ textAlign: "center", color: actionMsg.startsWith("❌") ? "#c82333" : "#28a745", marginBottom: "12px" }}>
             {actionMsg}
           </p>
         )}
         <AsyncState
           isLoading={isLoading}
           error={error}
+          onRetry={reload}
           isEmpty={queries.length === 0}
           loadingText="Loading queries..."
           emptyText="No queries found."
         >
+        <TableScroll label="Support queries table">
         <table className="query-table">
           <thead>
             <tr>
@@ -175,20 +170,26 @@ export default function QueryPageAdmin() {
                     <input type="hidden" name="query_id" value={query.id} />
                     <textarea
                       name="admin_response"
+                      aria-label={`Response to query ${query.id}`}
+                      disabled={busy}
+                      maxLength={555}
+                      required
                       rows={2}
                       placeholder="Type response"
                       value={responses[query.id] ?? ""}
                       onChange={(e) => handleChange(query.id, e.target.value)}
                     />
-                    <button type="submit">Submit Response</button>
+                    <button type="submit" disabled={busy}>{busy ? "Submitting..." : "Submit Response"}</button>
                   </form>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+        </TableScroll>
         </AsyncState>
-      </main>
+        <AdminPagination {...list} isLoading={list.isLoading || busy} />
+      </section>
 
       {/*
         ======================================================

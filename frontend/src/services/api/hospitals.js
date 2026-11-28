@@ -1,11 +1,12 @@
 import { request } from "./client.js";
 
 export const hospitalApi = {
+  getHospital: (id, signal) => request(`/api/v1/hospitals/${encodeURIComponent(id)}`, { signal }, "/admin/login"),
   // ── Blood Banks (uses hospitals endpoint) ──
-  getBloodBanks: (params) => {
+  getBloodBanks: (params, signal) => {
     const query = new URLSearchParams(params || {}).toString();
     return request(`/api/v1/hospitals/blood-banks${query ? `?${query}` : ""}`, {
-      method: "GET",
+      method: "GET", signal,
     });
   },
 
@@ -16,10 +17,10 @@ export const hospitalApi = {
       body: data,
     }, "/admin/login"),
 
-  getHospitals: (params) => {
+  getHospitals: (params, signal) => {
     const query = new URLSearchParams(params || {}).toString();
     return request(`/api/v1/hospitals/${query ? `?${query}` : ""}`, {
-      method: "GET",
+      method: "GET", signal,
     }, "/admin/login");
   },
 
@@ -34,8 +35,8 @@ export const hospitalApi = {
       method: "DELETE",
     }, "/admin/login"),
 
-  getHospitalAutofill: (q) =>
+  getHospitalAutofill: (q, signal) =>
     request(`/api/v1/hospitals/autofill?q=${encodeURIComponent(q)}`, {
-      method: "GET",
+      method: "GET", signal,
     }),
 };

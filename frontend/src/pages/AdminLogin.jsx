@@ -1,8 +1,9 @@
-import { errorText } from "../services/requests";
-import { useState, useCallback } from "react";
+import { connectionErrorText, errorText } from "../services/errors";
+import { passwordLengthError } from "../services/formValidation";
+import { useState, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useGoogleReCaptcha } from "react-google-recaptcha-v3";
-import { api, setToken, setUserType, setUserId, setUsername } from "../services/api";
+import { api, logout, setToken, setUserType, setUserId, setUsername } from "../services/api";
 
 const recaptchaConfigured = Boolean(import.meta.env.VITE_RECAPTCHA_SITE_KEY);
 
@@ -13,9 +14,12 @@ const AdminLogin = () => {
   });
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [logoutPending, setLogoutPending] = useState(false);
+  const submitting = useRef(false);
   const { executeRecaptcha } = useGoogleReCaptcha();
   const navigate = useNavigate();
-  const { state } = useLocation();
+  const { state, search } = useLocation();
+  const reason = new URLSearchParams(search).get("reason");
 
   const handleChange = (e) => {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
@@ -23,11 +27,18 @@ const AdminLogin = () => {
 
   const handleSubmit = useCallback(async (e) => {
     e.preventDefault();
+    if (submitting.current) return;
     setError("");
+    const passwordError = passwordLengthError(form.password);
+    if (passwordError) {
+      setError(passwordError);
+      return;
+    }
     if (recaptchaConfigured && !executeRecaptcha) {
       setError("reCAPTCHA not ready. Please wait and try again.");
       return;
     }
+    submitting.current = true;
     setIsLoading(true);
     try {
       const token = recaptchaConfigured ? await executeRecaptcha("admin_login") : undefined;
@@ -41,24 +52,42 @@ const AdminLogin = () => {
         setUserType("admin");
         setUserId(res.user_id || "");
         setUsername(res.username || "Admin");
-        navigate("/admin/dashboard");
+        const destination = state?.from?.pathname;
+        navigate(destination?.startsWith("/admin/") && !destination.includes("//")
+          ? destination : "/admin/dashboard", { replace: true });
       } else {
         setError(errorText(res, "Invalid credentials"));
       }
-    } catch {
-      setError("Server error. Try again.");
+    } catch (error) {
+      setError(connectionErrorText(error, "Could not sign in. Check your connection and try again."));
     } finally {
+      submitting.current = false;
       setIsLoading(false);
     }
-  }, [executeRecaptcha, form, navigate]);
+  }, [executeRecaptcha, form, navigate, state]);
+
+  async function retryLogout() {
+    if (submitting.current) return;
+    submitting.current = true;
+    setLogoutPending(true);
+    try {
+      await logout();
+      navigate("/admin/login", { replace: true, state: { loggedOut: true } });
+    } catch {
+      // Keep the unconfirmed sign-out notice and let the user retry explicitly.
+    } finally {
+      submitting.current = false;
+      setLogoutPending(false);
+    }
+  }
 
   return (
-    <div className="admin-login-wrapper">
+    <main id="main-content" tabIndex={-1} className="admin-login-wrapper">
       <style>{`
         .admin-login-wrapper {
           font-family: Arial, Helvetica, sans-serif;
-          height: 100vh;
-          width: 100vw;
+          min-height: max(100svh, 650px);
+          width: 100%;
           justify-content: flex-end;
           align-items: flex-end;
           display: flex;
@@ -193,7 +222,7 @@ const AdminLogin = () => {
           z-index: 5;
         }
 
-        .admin-login-wrapper .top-right-btn a {
+        .admin-login-wrapper a.top-right-btn {
           color: white;
         }
 
@@ -325,10 +354,10 @@ const AdminLogin = () => {
           }
 
           .admin-login-wrapper .container {
-            width: 350px;
+            width: min(43%, 350px);
             bottom: auto;
-            top: 20%;
-            right: 10%;
+            top: 18%;
+            right: 5%;
           }
 
           .admin-login-wrapper .container::before {
@@ -340,11 +369,11 @@ const AdminLogin = () => {
           }
 
           .admin-login-wrapper .red-shape-content {
-            width: 90%;
-            left: 50%;
-            top: 10%;
+            width: min(42%, 380px);
+            left: 5%;
+            top: 16%;
             text-align: center;
-            transform: translateX(-50%);
+            transform: none;
           }
 
           .admin-login-wrapper .red-shape-content h3,
@@ -430,34 +459,47 @@ const AdminLogin = () => {
 
       {/* Form Container */}
       <div className="container">
-        {error && <div className="error-alert">{error}</div>}
+        {error && <div role="alert" className="error-alert">{error}</div>}
+        {reason === "logout-unconfirmed" && <>
+          <p role="alert">Local sign-in details were cleared, but server sign-out could not be confirmed.</p>
+          <button type="button" className="ghost-btn" disabled={logoutPending || isLoading} onClick={retryLogout}>
+            {logoutPending ? "Signing out..." : "Retry sign-out"}
+          </button>
+        </>}
+        {state?.loggedOut && <p role="status">Signed out successfully.</p>}
+        {reason === "session-expired" && <p role="status">Your session has expired. Please sign in again.</p>}
         {state?.passwordReset && <p role="status">Password reset successful. Sign in with your new password.</p>}
+        {state?.registered && <p role="status">Account created. Sign in with your administrator credentials.</p>}
+        {state?.permissionsChanged && <p role="status">Your account permissions changed. Please sign in again.</p>}
 
         <h2>Admin Login</h2>
         <form onSubmit={handleSubmit}>
           <label htmlFor="email">Email:</label>
           <input
             type="email"
+            autoComplete="username"
+            maxLength={100}
             id="email"
             name="email"
             value={form.email}
             onChange={handleChange}
             required
-            disabled={isLoading}
+            disabled={isLoading || logoutPending}
           />
 
           <label htmlFor="password">Password:</label>
           <input
             type="password"
+            autoComplete="current-password"
             id="password"
             name="password"
             value={form.password}
             onChange={handleChange}
             required
-            disabled={isLoading}
+            disabled={isLoading || logoutPending}
           />
 
-          <button type="submit" disabled={isLoading}>
+          <button type="submit" disabled={isLoading || logoutPending}>
             {isLoading ? "Logging in..." : "Login"}
           </button>
         </form>
@@ -465,10 +507,8 @@ const AdminLogin = () => {
         <a href="/admin/forgot-password" id="fp">Forget Password</a>
       </div>
 
-      <button className="top-right-btn">
-        <a href="/">Return to Home Page</a>
-      </button>
-    </div>
+      <a className="top-right-btn" href="/">Return to Home Page</a>
+    </main>
   );
 };
 

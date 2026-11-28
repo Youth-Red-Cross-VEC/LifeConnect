@@ -9,20 +9,20 @@ import { unwrapData } from "../services/unwrap";
 // is first opened (the list endpoints only return a summary).
 export default function RequestDetails({ requestId }) {
   const load = useCallback(
-    async () => unwrapData(await api.getBloodRequest(requestId), "Failed to load request details."),
+    async (signal) => unwrapData(await api.getBloodRequest(requestId, signal), "Failed to load request details."),
     [requestId],
   );
-  const { data, isLoading, error } = useApiData(load, {
+  const { data, isLoading, error, reload } = useApiData(load, {
     errorMessage: "Server error. Could not load request details.",
   });
 
   return (
-    <AsyncState isLoading={isLoading} error={error} loadingText="Loading details...">
+    <AsyncState isLoading={isLoading} error={error} onRetry={reload} loadingText="Loading details...">
       <table className="details-inner-table">
         <tbody>
           {detailRows(data).map(([label, value]) => (
             <tr key={label}>
-              <td><strong>{label}:</strong></td>
+              <th scope="row">{label}:</th>
               <td>{value}</td>
             </tr>
           ))}

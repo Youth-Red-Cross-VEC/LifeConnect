@@ -1,5 +1,6 @@
-import { errorText } from "../services/requests";
-import { useState } from "react";
+import { connectionErrorText, errorText } from "../services/errors";
+import { postalCodeError } from "../services/formValidation";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AdminBase from "./AdminBase";
 import { api } from "../services/api";
@@ -17,8 +18,8 @@ export default function AddNewHospital() {
     });
 
     const [submitting, setSubmitting] = useState(false);
+    const inFlight = useRef(false);
     const [error, setError] = useState("");
-    const [success, setSuccess] = useState("");
     const navigate = useNavigate();
 
     const handleChange = (e) => {
@@ -28,20 +29,26 @@ export default function AddNewHospital() {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (inFlight.current) return;
+        const postalError = postalCodeError(formData.pincode);
+        if (postalError) {
+            setError(`Pincode: ${postalError}`);
+            return;
+        }
+        inFlight.current = true;
         setError("");
-        setSuccess("");
         setSubmitting(true);
         try {
             const res = await api.addHospital(formData);
             if (res?.id) {
-                setSuccess("Hospital added successfully!");
-                setTimeout(() => navigate("/admin/hospitals/all"), 1500);
+                navigate("/admin/hospitals/all", { replace: true, state: { hospitalAdded: true } });
             } else {
                 setError(errorText(res, "Failed to add hospital. Please try again."));
             }
-        } catch {
-            setError("Server error. Please try again.");
+        } catch (error) {
+            setError(connectionErrorText(error, "Could not confirm creation. Check the hospital list before trying again."));
         } finally {
+            inFlight.current = false;
             setSubmitting(false);
         }
     };
@@ -54,14 +61,15 @@ export default function AddNewHospital() {
                     <h2 className="title">Hospital Details</h2>
 
                     <form onSubmit={handleSubmit}>
-                        {error && <div className="error" style={{ marginBottom: "12px" }}>{error}</div>}
-                        {success && <div style={{ background: "#d4edda", color: "#155724", padding: "10px", borderRadius: "6px", marginBottom: "12px" }}>{success}</div>}
-                        <div className="stack">
+                        {error && <div role="alert" className="error" style={{ marginBottom: "12px" }}>{error}</div>}
+                        <fieldset className="stack" disabled={submitting}>
                             <label className="field">
                                 <span>Hospital Name:</span>
                                 <input
                                     type="text"
                                     name="hospital_name"
+                                    maxLength={100}
+                                    minLength={2}
                                     value={formData.hospital_name}
                                     onChange={handleChange}
                                     required
@@ -73,6 +81,8 @@ export default function AddNewHospital() {
                                 <input
                                     type="text"
                                     name="hospital_address"
+                                    maxLength={200}
+                                    minLength={5}
                                     value={formData.hospital_address}
                                     onChange={handleChange}
                                     required
@@ -84,6 +94,8 @@ export default function AddNewHospital() {
                                 <input
                                     type="text"
                                     name="city"
+                                    maxLength={45}
+                                    minLength={1}
                                     value={formData.city}
                                     onChange={handleChange}
                                     required
@@ -95,6 +107,8 @@ export default function AddNewHospital() {
                                 <input
                                     type="text"
                                     name="state"
+                                    maxLength={45}
+                                    minLength={1}
                                     value={formData.state}
                                     onChange={handleChange}
                                     required
@@ -106,6 +120,8 @@ export default function AddNewHospital() {
                                 <input
                                     type="text"
                                     name="country"
+                                    maxLength={45}
+                                    minLength={1}
                                     value={formData.country}
                                     onChange={handleChange}
                                     required
@@ -117,6 +133,8 @@ export default function AddNewHospital() {
                                 <input
                                     type="text"
                                     name="pincode"
+                                    maxLength={10}
+                                    minLength={5}
                                     value={formData.pincode}
                                     onChange={handleChange}
                                     required
@@ -128,6 +146,7 @@ export default function AddNewHospital() {
                                 <input
                                     type="text"
                                     name="branch"
+                                    maxLength={45}
                                     value={formData.branch}
                                     onChange={handleChange}
                                 />
@@ -138,6 +157,7 @@ export default function AddNewHospital() {
                                 <input
                                     type="text"
                                     name="landmark"
+                                    maxLength={100}
                                     value={formData.landmark}
                                     onChange={handleChange}
                                 />
@@ -146,7 +166,7 @@ export default function AddNewHospital() {
                             <button type="submit" className="primary full" disabled={submitting}>
                                 {submitting ? "Adding Hospital..." : "Add Hospital"}
                             </button>
-                        </div>
+                        </fieldset>
                     </form>
 
                     <div className="actions" style={{ marginTop: "20px", justifyContent: "center", gap: "15px" }}>
@@ -163,7 +183,7 @@ export default function AddNewHospital() {
                             Back To Dashboard
                         </a>
                         <a
-                            href="/admin/hospitals"
+                            href="/admin/hospitals/all"
                             className="secondary"
                             style={{
                                 textDecoration: "none",

@@ -1,54 +1,50 @@
 import { errorText } from "../services/requests";
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import AdminBase from "./AdminBase";
 import AsyncState from "../components/AsyncState";
-import { useApiData } from "../hooks/useApiData";
+import { usePagedData } from "../hooks/usePagedData";
+import AdminPagination from "../components/AdminPagination";
 import { api } from "../services/api";
-import { unwrapList } from "../services/unwrap";
-
-// The list endpoint is paginated ({ items, total, ... }); 100 is its maximum page size.
-const loadHospitals = async () => {
-  const res = await api.getHospitals({ page_size: 100 });
-  return unwrapList(res?.items, res?.detail || "Failed to load hospitals.");
-};
 
 export default function ManageHospitalDetails() {
-  const {
-    data: hospitals,
-    setData: setHospitals,
-    isLoading: isLoadingList,
-    error: loadError,
-  } = useApiData(loadHospitals, {
-    initial: [],
-    errorMessage: "Server error. Could not load hospitals.",
-  });
+  const list = usePagedData(api.getHospitals);
+  const hospitals = list.data.items;
+  const [search, setSearch] = useState("");
+  const { state } = useLocation();
+  const [notice, setNotice] = useState(state?.hospitalAdded ? "Hospital added successfully!" : "");
+  const inFlight = useRef(false);
   const [error, setError] = useState("");
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
   const navigate = useNavigate();
 
   const handleModify = (hospitalId) => {
-    navigate(`/admin/hospitals/manage?id=${hospitalId}`);
+    navigate(`/admin/hospitals/manage?id=${encodeURIComponent(hospitalId)}`);
   };
 
   const handleDelete = async (hospitalId) => {
+    if (inFlight.current) return;
     if (deleteConfirm !== hospitalId) {
       setDeleteConfirm(hospitalId);
       return;
     }
+    inFlight.current = true;
     setIsDeleting(true);
+    setNotice("");
     setError("");
     try {
       const res = await api.deleteHospital(hospitalId);
-      if (res && res.message && !res.detail) {
-        setHospitals((prev) => prev.filter((h) => h.id !== hospitalId));
+      if (res?.success && !res.detail && !res.error) {
+        setNotice(res.message);
+        list.refreshAfterRemoval();
       } else {
         setError(errorText(res, "Failed to delete hospital."));
       }
     } catch {
       setError("Server error. Try again.");
     } finally {
+      inFlight.current = false;
       setIsDeleting(false);
       setDeleteConfirm(null);
     }
@@ -166,7 +162,18 @@ export default function ManageHospitalDetails() {
       <div className="mh-page">
         <h1>Manage Hospitals</h1>
 
-        {error && <div className="mh-error">{error}</div>}
+        {error && <div role="alert" className="mh-error">{error}</div>}
+        {notice && <p role="status">{notice}</p>}
+        <form onSubmit={event => {
+          event.preventDefault();
+          if (inFlight.current) return;
+          setDeleteConfirm(null);
+          list.search(search.trim() ? { search: search.trim() } : {});
+        }}>
+          <label htmlFor="hospital-search">Search hospitals</label>
+          <input id="hospital-search" value={search} maxLength={100} onChange={event => setSearch(event.target.value)} disabled={isDeleting} />
+          <button type="submit" disabled={isDeleting}>Search</button>
+        </form>
 
         <button
           className="mh-add-btn"
@@ -176,13 +183,15 @@ export default function ManageHospitalDetails() {
         </button>
 
         <AsyncState
-          isLoading={isLoadingList}
-          error={loadError}
+          isLoading={list.isLoading}
+          error={list.error}
+          onRetry={list.reload}
           isEmpty={hospitals.length === 0}
+          skeleton="table"
           loadingText="Loading hospitals..."
           emptyText="No hospitals found."
         >
-          <div className="mh-table-container">
+          <div className="mh-table-container table-scroll" role="region" aria-label="Hospital records table" tabIndex={0}>
             <table className="mh-table">
               <thead>
                 <tr>
@@ -213,11 +222,12 @@ export default function ManageHospitalDetails() {
                           onClick={() => handleDelete(hospital.id)}
                           disabled={isDeleting}
                         >
-                          {deleteConfirm === hospital.id ? "Confirm?" : "Delete"}
-                          {deleteConfirm === hospital.id && (
+                          {isDeleting && deleteConfirm === hospital.id ? "Deleting..." : deleteConfirm === hospital.id ? "Confirm?" : "Delete"}
+                          {!isDeleting && deleteConfirm === hospital.id && (
                             <span className="confirm-badge">Click again</span>
                           )}
                         </button>
+                        {deleteConfirm === hospital.id && <button type="button" disabled={isDeleting} onClick={() => setDeleteConfirm(null)}>Cancel deletion</button>}
                       </td>
                     </tr>
                 ))}
@@ -225,6 +235,7 @@ export default function ManageHospitalDetails() {
             </table>
           </div>
         </AsyncState>
+        <AdminPagination {...list} isLoading={list.isLoading || isDeleting} setPage={page => { setDeleteConfirm(null); list.setPage(page); }} />
       </div>
     </AdminBase>
   );

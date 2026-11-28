@@ -190,6 +190,8 @@ The Nginx access log records method, status, response bytes and elapsed time. Th
 
 ### Sessions, passwords and accounts
 
+Revision `0015` adds `donor_details.availability_paused` to keep explicit donor notification pauses separate from donation cooldowns. Apply the migration before deploying the matching API and frontend. Donor responses include this preference; clients still PATCH `is_available` to pause or resume, and matching retains its independent cooldown check. Pre-upgrade `is_available=false` rows cannot distinguish a pause from a cooldown: the migration preserves their existing state and initializes the new flag to false, retaining the old scheduled behavior until the donor saves an explicit preference. A downgrade drops that preference flag; preserve these choices before an operator-authorized rollback.
+
 - **Logout and access tokens.** Logging out revokes the refresh token on the server (`POST /auth/logout` works
   without a valid access token). HTTPS deployments use the host-only `__Host-lc_refresh_token` cookie
   with Path=/, Secure, HttpOnly and SameSite=Strict. Development uses the auth-path cookie. On rollout,
@@ -241,10 +243,11 @@ MIGRATION_TEST_DATABASE_URL=postgresql+asyncpg://postgres:throwaway@127.0.0.1:55
    npm install
    ```
 
-3. Create a `.env` file in the `frontend/` directory:
+3. To use the Vite development proxy and keep API requests on the frontend origin, set this in `frontend/.env`:
    ```plaintext
-   VITE_API_URL=http://localhost:8000
+   VITE_API_URL=
    ```
+   For direct development access to FastAPI, set `VITE_API_URL=http://localhost:8000` in `.env.development.local` instead. API URL overrides are embedded at build time. A production build served through Nginx should leave the setting unset or explicitly empty in the production build environment.
 
 4. Start the frontend development server:
    ```bash
@@ -282,5 +285,7 @@ Mount the same private certificate volume at `/code/app/static/images/certificat
 The backend ships the blank template at `app/static/images/certificate_templates/template1.png`. Keep it in sync with the frontend's blank copy. Generated files remain private. If the template is missing or unreadable the service produces a plain PNG. Without Pillow it produces UTF-8 text with the same donation details.
 
 A new certificate appears in the admin API after its generation record commits. Following a failed commit, an unreferenced file can remain on the private volume until the existing certificate retention job removes it. A pending deletion immediately hides the file after commit. The scheduler retries if physical removal fails. Investigate persistently pending entries before touching the volume, particularly files with unexpected links. Observe both the generated output and the scheduler's cleanup logs during deployment verification.
+
+Administrators can preview and download retained files in certificate management. Choose generation without email to review a file first. The management email action requires the original donor ID and uses the donor's registered address. Queueing acknowledges the application task. Relay acceptance is recorded in the restricted audit log and normally triggers file removal. Neither outcome confirms inbox delivery. If text exceeds the template fields, the service uses the plain layout with wrapped text.
 
 For paired PostgreSQL and certificate backups, isolated restoration, and cutover checks, use the [disaster recovery runbook](DISASTER_RECOVERY.md).

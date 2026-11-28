@@ -8,7 +8,7 @@ export default function AvailableDonors({ donors = [] }) {
     // Note: In a real React app, you might want to use a React-based table library
     // like react-table or MUI DataGrid instead of jQuery DataTables
 
-    if (typeof window !== "undefined" && window.jQuery && !tableInitialized) {
+    if (donors.length && typeof window !== "undefined" && window.jQuery?.fn?.DataTable && !tableInitialized) {
       const $ = window.jQuery;
 
       // Destroy existing table if it exists
@@ -199,14 +199,12 @@ export default function AvailableDonors({ donors = [] }) {
         }
       `}</style>
 
-      <div className="available-donors-page">
+      <main id="main-content" tabIndex={-1} className="available-donors-page">
         {/* Header */}
         <div className="donors-header">
           <h1>LifeConnect</h1>
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
-            <a href="/generate-request">
-              <button>Generate Blood Request</button>
-            </a>
+          <div className="button-container">
+            <a className="request-link" href="/donor/generate-request">Generate Blood Request</a>
             <button onClick={() => (window.location.href = "/")}>Back to Home</button>
           </div>
         </div>
@@ -215,7 +213,9 @@ export default function AvailableDonors({ donors = [] }) {
         <div className="page-title">Available Blood Donors</div>
 
         {/* Table */}
-        <div className="table-container">
+        {donors.length === 0 ? <div className="table-container">
+          <p>No donor results to display. Submit a blood request so LifeConnect can coordinate with eligible donors.</p>
+        </div> : <div className="table-container table-scroll" role="region" aria-label="Available donors table" tabIndex={0}>
           <table id="donorTable" className="display" style={{ width: "100%" }}>
             <thead>
               <tr>
@@ -238,8 +238,8 @@ export default function AvailableDonors({ donors = [] }) {
               ))}
             </tbody>
           </table>
-        </div>
-      </div>
+        </div>}
+      </main>
 
       {/*
         ======================================================

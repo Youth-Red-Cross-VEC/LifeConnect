@@ -1,8 +1,11 @@
-import { errorText } from "../services/requests";
-import { useState } from "react";
+import { connectionErrorText, errorText } from "../services/errors";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AdminBase from "./AdminBase";
+import CertificatePreview from "../components/CertificatePreview";
+import { utcDate } from "../services/formValidation";
 import { api, saveBlob } from "../services/api";
+import { ApiError } from "../services/http";
 
 export default function GenerateCertificate() {
   const navigate = useNavigate();
@@ -10,49 +13,64 @@ export default function GenerateCertificate() {
     donor_id: "",
     donation_date: "",
     location: "",
+    send_email: true,
   });
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
   const [generatedFile, setGeneratedFile] = useState("");
+  const [preview, setPreview] = useState(false);
+  const [emailQueued, setEmailQueued] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const inFlight = useRef(false);
 
   const handleChange = (e) => {
-    setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
+    const { name, type, checked, value } = e.target;
+    setForm((prev) => ({ ...prev, [name]: type === "checkbox" ? checked : value }));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (inFlight.current) return;
+    inFlight.current = true;
     setError("");
     setSuccessMsg("");
     setGeneratedFile("");
+    setPreview(false);
     setIsLoading(true);
     try {
       // Uses correct endpoint: POST /api/v1/certificates/generate on port 8000
       // The server reads the donor's name, email and blood group from their record.
-      const payload = { ...form, location: form.location || null };
+      const payload = { ...form, donor_id: form.donor_id.trim(), location: form.location.trim() || null };
       const res = await api.generateCertificate(payload);
-      if (res && (res.success || res.message || res.filename)) {
-        setSuccessMsg(res.message || "Certificate sent successfully to the donor.");
+      if (typeof res?.filename === "string" && res.filename && !res.detail && !res.error) {
+        setSuccessMsg(res.message || "Certificate generated.");
         setGeneratedFile(res.filename || "");
-        setForm({ donor_id: "", donation_date: "", location: "" });
+        setEmailQueued(payload.send_email);
+        setForm({ donor_id: "", donation_date: "", location: "", send_email: true });
       } else {
-        setError(errorText(res, "Failed to send certificate. Please try again."));
+        setError(errorText(res, "Unable to generate the certificate. Please review the request before retrying."));
       }
-    } catch {
-      setError("Server error. Try again.");
+    } catch (error) {
+      setError(connectionErrorText(error, "Unable to confirm certificate generation. Check the certificate list before retrying."));
     } finally {
+      inFlight.current = false;
       setIsLoading(false);
     }
   };
 
   // The download endpoint needs the bearer token, so fetch the file through the API client.
   const handleDownload = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true; setDownloading(true);
     setError("");
     try {
       const blob = await api.downloadCertificate(generatedFile);
       if (blob) saveBlob(blob, generatedFile);
     } catch (err) {
-      setError(err.message || "Could not download the certificate.");
+      setError(err instanceof ApiError ? err.message : "Could not download the certificate. Please retry.");
+    } finally {
+      inFlight.current = false; setDownloading(false);
     }
   };
 
@@ -174,14 +192,20 @@ export default function GenerateCertificate() {
 
       <div className="cert-form-container">
         <h2>Generate Manual Certificates</h2>
+        <button type="button" onClick={() => navigate("/admin/certificates")}>Manage certificates</button>
 
-        {successMsg && <div className="cert-success">✅ {successMsg}</div>}
-        {generatedFile && (
-          <button type="button" className="cert-download" onClick={handleDownload}>
-            Download certificate
+        {successMsg && <div role="status" className="cert-success">✅ {successMsg}</div>}
+        {generatedFile && <>
+          {emailQueued && <p>The file may become unavailable once the mail relay accepts it. Queueing does not confirm inbox delivery.</p>}
+          <button type="button" aria-expanded={preview} onClick={() => setPreview(value => !value)}>
+            {preview ? "Hide certificate preview" : "View certificate"}
           </button>
-        )}
-        {error && <div className="cert-error">{error}</div>}
+          <button type="button" className="cert-download" disabled={downloading || isLoading} onClick={handleDownload}>
+            {downloading ? "Downloading..." : "Download certificate"}
+          </button>
+          {preview && <CertificatePreview filename={generatedFile} />}
+        </>}
+        {error && <div role="alert" className="cert-error">{error}</div>}
 
         <form onSubmit={handleSubmit}>
           <div className="cert-form-group">
@@ -190,11 +214,12 @@ export default function GenerateCertificate() {
               type="text"
               name="donor_id"
               id="donor_id"
+              maxLength={36}
               placeholder="Enter the donor's ID (e.g. DON-xxxxxxxx)"
               value={form.donor_id}
               onChange={handleChange}
               required
-              disabled={isLoading}
+              disabled={isLoading || downloading}
             />
           </div>
 
@@ -204,10 +229,11 @@ export default function GenerateCertificate() {
               type="date"
               name="donation_date"
               id="donation_date"
+              max={utcDate()}
               value={form.donation_date}
               onChange={handleChange}
               required
-              disabled={isLoading}
+              disabled={isLoading || downloading}
             />
           </div>
 
@@ -217,27 +243,22 @@ export default function GenerateCertificate() {
               type="text"
               name="location"
               id="location"
+              maxLength={200}
               placeholder="Enter location"
               value={form.location}
               onChange={handleChange}
-              disabled={isLoading}
+              disabled={isLoading || downloading}
             />
           </div>
 
-          <button type="submit" className="cert-submit-btn" disabled={isLoading}>
-            {isLoading ? "Sending Certificate..." : "Send Certificate"}
+          <label><input type="checkbox" name="send_email" checked={form.send_email} onChange={handleChange} disabled={isLoading || downloading} /> Queue certificate email</label>
+          <p>Leave unchecked to generate a certificate for download. Email queueing does not confirm delivery.</p>
+          <button type="submit" className="cert-submit-btn" disabled={isLoading || downloading}>
+            {isLoading ? "Generating Certificate..." : "Generate Certificate"}
           </button>
         </form>
 
-        <span
-          className="cert-back-link"
-          onClick={() => navigate("/admin/dashboard")}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => e.key === "Enter" && navigate("/admin/dashboard")}
-        >
-          ← Back to Dashboard
-        </span>
+        <a className="cert-back-link" href="/admin/dashboard">← Back to Dashboard</a>
       </div>
     </AdminBase>
   );

@@ -1,11 +1,14 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useOutletContext } from "react-router-dom";
 import { api, clearSession, getUserType } from "../services/api";
+import { connectionErrorText, errorText } from "../services/errors";
+import { newPasswordError } from "../services/formValidation";
 
 export default function DonorNewPassword() {
   const [form, setForm] = useState({ password: "", confirm_password: "" });
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const submitting = useRef(false);
   const navigate = useNavigate();
   const { reset, setReset } = useOutletContext();
 
@@ -15,6 +18,7 @@ export default function DonorNewPassword() {
 
   const onSubmit = async (e) => {
     e.preventDefault();
+    if (submitting.current) return;
     setError("");
     if (!form.password || !form.confirm_password) {
       setError("Both fields are required");
@@ -24,24 +28,26 @@ export default function DonorNewPassword() {
       setError("Passwords do not match");
       return;
     }
-    if (new TextEncoder().encode(form.password).length > 72) {
-      setError("Password must be at most 72 bytes.");
+    const passwordError = newPasswordError(form.password);
+    if (passwordError) {
+      setError(passwordError);
       return;
     }
+    submitting.current = true;
     setIsLoading(true);
     try {
       const res = await api.donorNewPassword({ email: reset.email, otp: reset.otp, new_password: form.password });
-      if (res?.message) {
+      if (typeof res?.message === "string" && res.message && !res.detail && !res.error) {
         if (getUserType() === "donor") clearSession();
         // Leaving the reset routes unmounts their in-memory state.
         navigate("/donor/login", { replace: true, state: { passwordReset: true } });
       } else {
-        const detail = Array.isArray(res?.detail) ? res.detail[0]?.msg : res?.detail ?? res?.error;
-        setError(typeof detail === "string" ? detail : "Failed to reset password. Please try again.");
+        setError(errorText(res, "Failed to reset password. Please try again."));
       }
-    } catch {
-      setError("Server error. Try again.");
+    } catch (error) {
+      setError(connectionErrorText(error, "Could not confirm the password reset. Try signing in before requesting another code."));
     } finally {
+      submitting.current = false;
       setIsLoading(false);
     }
   };
@@ -49,7 +55,7 @@ export default function DonorNewPassword() {
   const update = (key) => (value) => setForm((prev) => ({ ...prev, [key]: value }));
 
   return (
-    <main className="center">
+    <main id="main-content" className="center" tabIndex={-1}>
       <div className="card narrow">
         <h2 className="accent">Set Your New Password</h2>
         <p className="muted">Use at least 8 characters, including an uppercase letter and a digit.</p>

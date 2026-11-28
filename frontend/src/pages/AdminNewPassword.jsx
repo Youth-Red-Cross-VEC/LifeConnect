@@ -1,11 +1,14 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useOutletContext } from "react-router-dom";
 import { api, clearSession, getUserType } from "../services/api";
+import { connectionErrorText, errorText } from "../services/errors";
+import { newPasswordError } from "../services/formValidation";
 
 const AdminNewPassword = () => {
   const [form, setForm] = useState({ password: "", confirmpassword: "" });
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const submitting = useRef(false);
   const navigate = useNavigate();
   const { reset, setReset } = useOutletContext();
 
@@ -19,6 +22,7 @@ const AdminNewPassword = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting.current) return;
     setError("");
     if (!form.password || !form.confirmpassword) {
       setError("Both fields are required");
@@ -28,29 +32,31 @@ const AdminNewPassword = () => {
       setError("Passwords do not match");
       return;
     }
-    if (new TextEncoder().encode(form.password).length > 72) {
-      setError("Password must be at most 72 bytes.");
+    const passwordError = newPasswordError(form.password);
+    if (passwordError) {
+      setError(passwordError);
       return;
     }
+    submitting.current = true;
     setIsLoading(true);
     try {
       const res = await api.adminNewPassword({ email: reset.email, otp: reset.otp, new_password: form.password });
-      if (res?.message) {
+      if (typeof res?.message === "string" && res.message && !res.detail && !res.error) {
         if (getUserType() === "admin") clearSession();
         navigate("/admin/login", { replace: true, state: { passwordReset: true } });
       } else {
-        const detail = Array.isArray(res?.detail) ? res.detail[0]?.msg : res?.detail ?? res?.error;
-        setError(typeof detail === "string" ? detail : "Failed to reset password. Please try again.");
+        setError(errorText(res, "Failed to reset password. Please try again."));
       }
-    } catch {
-      setError("Server error. Try again.");
+    } catch (error) {
+      setError(connectionErrorText(error, "Could not confirm the password reset. Try signing in before requesting another code."));
     } finally {
+      submitting.current = false;
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="center">
+    <main id="main-content" tabIndex={-1} className="center">
       <div className="card narrow">
         <h2 className="title">Set Your New Password</h2>
         <p className="muted">Use at least 8 characters, including an uppercase letter and a digit.</p>
@@ -101,7 +107,7 @@ const AdminNewPassword = () => {
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
 };
 

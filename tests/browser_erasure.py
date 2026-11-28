@@ -18,6 +18,7 @@ async def test_erasure_in_browser(client, test_session):
     donor_headers, donor_cookie = await login(client, "donor", "donor1@example.com")
     _, admin_cookie = await login(client, "admin", "admin1@example.com")
     assert (DIST / "index.html").is_file(), "Run npm run build in frontend first"
+    review_attempts = []
 
     def handle(cookie):
         async def serve(route):
@@ -33,6 +34,11 @@ async def test_erasure_in_browser(client, test_session):
                 if request.method == "OPTIONS":
                     await route.fulfill(status=204, headers=cors)
                     return
+                if request.method == "PATCH" and path.startswith(f"{URL}/"):
+                    review_attempts.append(path)
+                    if len(review_attempts) == 1:
+                        await route.abort("failed")
+                        return
                 headers = {"content-type": "application/json", "cookie": f"lc_refresh_token={cookie}"}
                 if "authorization" in request.headers:
                     headers["authorization"] = request.headers["authorization"]
@@ -60,6 +66,7 @@ async def test_erasure_in_browser(client, test_session):
         try:
             await donor_page.goto(f"{ORIGIN}/donor/privacy")
             await donor_page.get_by_label("Current password").fill("Secret123")
+            donor_page.once("dialog", lambda dialog: dialog.accept())
             await donor_page.get_by_role("button", name="Request erasure").click()
             await expect(donor_page.get_by_text("Awaiting review.", exact=False)).to_be_visible()
 
@@ -67,9 +74,16 @@ async def test_erasure_in_browser(client, test_session):
             await expect(admin_page.get_by_text("Donor DON-1", exact=False)).to_be_visible()
             await admin_page.get_by_role("button", name="Approve", exact=True).click()
             await expect(admin_page.get_by_text("Permanently erase this account?")).to_be_visible()
-            await admin_page.get_by_role("button", name="Confirm", exact=True).click()
+            confirm = admin_page.get_by_role("button", name="Confirm", exact=True)
+            await confirm.evaluate("button => { button.click(); button.click(); }")
+            await expect(admin_page.get_by_role("alert")).to_have_text("Could not confirm the decision. Reload requests before retrying.")
+            assert len(review_attempts) == 1
+            await admin_page.get_by_role("button", name="Reload requests").click()
+            await admin_page.get_by_role("button", name="Approve", exact=True).click()
+            await confirm.evaluate("button => { button.click(); button.click(); }")
             await expect(admin_page.get_by_text("Account erasure approved.")).to_be_visible()
             await expect(admin_page.get_by_text("There are no pending requests.")).to_be_visible()
+            assert len(review_attempts) == 2
             assert (await client.get(f"{URL}/mine", headers=donor_headers)).status_code == 401
         finally:
             await chromium.close()

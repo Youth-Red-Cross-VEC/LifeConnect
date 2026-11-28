@@ -2,15 +2,15 @@ import { request } from "./client.js";
 
 export const donorApi = {
   // ── Donors ──
-  getDonors: (params) => {
+  getDonors: (params, signal) => {
     const query = new URLSearchParams(params).toString();
     return request(`/api/v1/donors/${query ? `?${query}` : ""}`, {
-      method: "GET",
+      method: "GET", signal,
     }, "/admin/login");
   },
 
-  getDonorById: (donorId) =>
-    request(`/api/v1/donors/${donorId}`, { method: "GET" }),
+  getDonorById: (donorId, redirectOn401 = "/donor/login", signal) =>
+    request(`/api/v1/donors/${encodeURIComponent(donorId)}`, { method: "GET", signal }, redirectOn401),
 
   modifyDonorDetails: (donorId, data) =>
     request(`/api/v1/donors/${donorId}`, {

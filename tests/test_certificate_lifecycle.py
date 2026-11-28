@@ -36,6 +36,28 @@ async def test_damaged_template_recovers_and_placeholder_keeps_details(tmp_path,
     assert all(value in content for value in ("Synthetic", "2026-11-24", "O+", "Test Hospital"))
 
 
+async def test_long_certificate_fields_render_in_full_without_clipping(tmp_path, monkeypatch):
+    service = cs.CertificateService(output_dir=str(tmp_path))
+    original_draw = cs.ImageDraw.ImageDraw.text
+    rendered = []
+
+    def record(draw, position, content, *args, **kwargs):
+        rendered.append(content)
+        bounds = draw.textbbox(position, content, font=kwargs.get("font"))
+        assert 0 <= bounds[0] <= bounds[2] <= draw._image.width
+        assert 0 <= bounds[1] <= bounds[3] <= draw._image.height
+        return original_draw(draw, position, content, *args, **kwargs)
+
+    monkeypatch.setattr(cs.ImageDraw.ImageDraw, "text", record)
+    name, location = "W" * 100, "M" * 200
+    generated = await service.generate_certificate(name, "2026-11-24", "AB+", location)
+    merged = "".join(rendered)
+    assert name in merged and location in merged
+    assert "2026-11-24" in merged and "AB+" in merged
+    with Image.open(generated) as image:
+        assert image.width == 800
+
+
 def test_publication_failure_and_name_collision_preserve_existing_data(tmp_path, monkeypatch):
     service = cs.CertificateService(output_dir=str(tmp_path))
     def broken(stream):

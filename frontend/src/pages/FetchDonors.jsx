@@ -1,5 +1,8 @@
-import { useState } from "react";
-import { api } from "../services/api";
+import TableScroll from "../components/TableScroll";
+import AsyncState from "../components/AsyncState";
+import { useEffect, useRef, useState } from "react";
+import { connectionErrorText, errorText } from "../services/errors";
+import { api, getToken, getUserType } from "../services/api";
 
 export default function FetchDonors() {
   const [bloodType, setBloodType] = useState("");
@@ -7,6 +10,11 @@ export default function FetchDonors() {
   const [donors, setDonors] = useState([]);
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const searching = useRef(false);
+  const lastCompleted = useRef(null);
+  const searchRequest = useRef(null);
+  useEffect(() => () => searchRequest.current?.abort(), []);
+  const canSearch = Boolean(getToken()) && getUserType() === "admin";
   const [searched, setSearched] = useState(false);
 
   // Table sorting, pagination, search query
@@ -18,26 +26,39 @@ export default function FetchDonors() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!canSearch || searching.current) return;
+    const search = donorName.trim();
+    const key = JSON.stringify([bloodType, search]);
+    if (key === lastCompleted.current) return;
+    searching.current = true;
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    lastCompleted.current = null;
     setError("");
     setDonors([]);
     setIsLoading(true);
     setSearched(true);
     setCurrentPage(1);
+    setTableSearch("");
 
     try {
       const params = bloodType ? { blood_group: bloodType } : {};
-      if (donorName) params.search = donorName;
-      const res = await api.getDonors(params);
+      if (search) params.search = search;
+      const res = await api.getDonors(params, controller.signal);
+      if (controller.signal.aborted) return;
 
       if (Array.isArray(res?.items)) {
+        lastCompleted.current = key;
         setDonors(res.items.map(d => ({ ...d, Name: d.name, blood_grp: d.blood_group, status: d.active_status ? "Active" : "Inactive" })));
       } else {
-        setError(typeof res?.detail === "string" ? res.detail : "Unable to load donors.");
+        setError(errorText(res, "Unable to load donors."));
       }
-    } catch {
-      setError("Server error. Try again.");
+    } catch (error) {
+      if (!controller.signal.aborted) setError(connectionErrorText(error, "Could not load donors. Check your connection and search again."));
     } finally {
-      setIsLoading(false);
+      searching.current = false;
+      searchRequest.current = null;
+      if (!controller.signal.aborted) setIsLoading(false);
     }
   };
 
@@ -82,7 +103,7 @@ export default function FetchDonors() {
   );
 
   return (
-    <div className="fetch-donors-wrapper">
+    <main id="main-content" tabIndex={-1} className="fetch-donors-wrapper">
       <style>{`
         .fetch-donors-wrapper {
           font-family: "Roboto", sans-serif;
@@ -387,9 +408,7 @@ export default function FetchDonors() {
           <h1>LifeConnect</h1>
         </a>
         <div className="button-container">
-          <a href="/donor/generate-request">
-            <button>Generate Blood Request</button>
-          </a>
+          <a className="request-link" href="/donor/generate-request">Generate Blood Request</a>
           <button onClick={() => (window.location.href = "/")}>Back to Home</button>
         </div>
       </div>
@@ -402,7 +421,7 @@ export default function FetchDonors() {
         {/* Form Content Section */}
         <div className="form-content">
           <h2>Find Donors</h2>
-          <form onSubmit={handleSubmit}>
+          {canSearch ? <form onSubmit={handleSubmit}>
             <label htmlFor="bloodType">Blood Type:</label>
             <select
               id="bloodType"
@@ -427,6 +446,7 @@ export default function FetchDonors() {
             <input
               type="text"
               id="donor_name"
+              maxLength={100}
               name="donor_name"
               placeholder="Enter donor name"
               value={donorName}
@@ -437,22 +457,26 @@ export default function FetchDonors() {
             <button className="submit-btn" type="submit" disabled={isLoading}>
               {isLoading ? "Searching..." : "Find Donor"}
             </button>
-          </form>
+          </form> : <>
+            <p>Donor search is available to administrators. Submit a blood request so LifeConnect can coordinate with eligible donors.</p>
+            <p><a href="/admin/donors">Administrator donor management</a></p>
+          </>}
         </div>
       </div>
 
       {/* Results Section */}
-      {searched && (
+      {canSearch && searched && (
         <div>
           <div className="page-title">Available Blood Donors</div>
 
           {error && (
             <div className="table-container">
-              <div className="alert-error">{error}</div>
+              <div role="alert" className="alert-error">{error}</div>
             </div>
           )}
 
-          {!error && (
+          {isLoading && <AsyncState isLoading skeleton="table" loadingText="Searching for donors..." />}
+          {!error && !isLoading && (
             <div className="table-container">
               <div className="controls-row">
                 <div>
@@ -460,7 +484,7 @@ export default function FetchDonors() {
                 </div>
                 <input
                   type="text"
-                  className="search-input"
+                  className="search-input" aria-label="Filter donor results"
                   placeholder="Search donors..."
                   value={tableSearch}
                   onChange={(e) => {
@@ -470,25 +494,35 @@ export default function FetchDonors() {
                 />
               </div>
 
-              <div style={{ overflowX: "auto" }}>
+              <TableScroll label="Donor search results">
                 <table>
                   <thead>
                     <tr>
-                      <th onClick={() => handleSort("Name")}>
-                        Name {sortField === "Name" && (sortOrder === "asc" ? "▲" : "▼")}
-                      </th>
-                      <th onClick={() => handleSort("blood_grp")}>
-                        Blood Group {sortField === "blood_grp" && (sortOrder === "asc" ? "▲" : "▼")}
-                      </th>
-                      <th onClick={() => handleSort("city")}>
-                        City {sortField === "city" && (sortOrder === "asc" ? "▲" : "▼")}
-                      </th>
-                      <th onClick={() => handleSort("status")}>
-                        Status {sortField === "status" && (sortOrder === "asc" ? "▲" : "▼")}
-                      </th>
-                      <th onClick={() => handleSort("distance")}>
-                        Distance {sortField === "distance" && (sortOrder === "asc" ? "▲" : "▼")}
-                      </th>
+                      <th scope="col" aria-sort={sortField === "Name" ? (sortOrder === "asc" ? "ascending" : "descending") : undefined}>
+                      <button type="button" className="sort-button" onClick={() => handleSort("Name")}>
+                        Name <span aria-hidden="true">{sortField === "Name" && (sortOrder === "asc" ? "▲" : "▼")}</span>
+                      </button>
+                    </th>
+                      <th scope="col" aria-sort={sortField === "blood_grp" ? (sortOrder === "asc" ? "ascending" : "descending") : undefined}>
+                      <button type="button" className="sort-button" onClick={() => handleSort("blood_grp")}>
+                        Blood Group <span aria-hidden="true">{sortField === "blood_grp" && (sortOrder === "asc" ? "▲" : "▼")}</span>
+                      </button>
+                    </th>
+                      <th scope="col" aria-sort={sortField === "city" ? (sortOrder === "asc" ? "ascending" : "descending") : undefined}>
+                      <button type="button" className="sort-button" onClick={() => handleSort("city")}>
+                        City <span aria-hidden="true">{sortField === "city" && (sortOrder === "asc" ? "▲" : "▼")}</span>
+                      </button>
+                    </th>
+                      <th scope="col" aria-sort={sortField === "status" ? (sortOrder === "asc" ? "ascending" : "descending") : undefined}>
+                      <button type="button" className="sort-button" onClick={() => handleSort("status")}>
+                        Status <span aria-hidden="true">{sortField === "status" && (sortOrder === "asc" ? "▲" : "▼")}</span>
+                      </button>
+                    </th>
+                      <th scope="col" aria-sort={sortField === "distance" ? (sortOrder === "asc" ? "ascending" : "descending") : undefined}>
+                      <button type="button" className="sort-button" onClick={() => handleSort("distance")}>
+                        Distance <span aria-hidden="true">{sortField === "distance" && (sortOrder === "asc" ? "▲" : "▼")}</span>
+                      </button>
+                    </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -511,7 +545,7 @@ export default function FetchDonors() {
                     )}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
 
               {totalPages > 1 && (
                 <div className="pagination">
@@ -538,6 +572,6 @@ export default function FetchDonors() {
           )}
         </div>
       )}
-    </div>
+    </main>
   );
 }

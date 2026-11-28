@@ -40,6 +40,7 @@ from app.services.erasure_service import lock_donor
 from app.api.auth.deps import get_current_admin
 from app.api.auth.router import enforce_recaptcha
 from app.core.rate_limiter import limiter
+from app.utils.dates import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -280,6 +281,9 @@ async def approve_blood_request(
 
     if not can_transition(blood_request.status, BloodRequestStatus.APPROVED):
         raise _status_changed()
+
+    if blood_request.due_date <= utcnow():
+        raise HTTPException(409, "This request's deadline has passed and it can no longer be approved.")
 
     # Update status. The check and the write are one atomic UPDATE; if another admin got there first this
     # fails before any donor is emailed.

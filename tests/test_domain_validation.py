@@ -92,3 +92,17 @@ async def test_query_preserves_markup_as_literal_text(client):
     assert r.status_code == 201
     assert r.json()["user_query"] == text.strip() and r.json()["user_name"] == "Sam"
     assert (await client.post("/api/v1/queries/", json={**base, "user_query": " " * 12})).status_code == 422
+
+
+async def test_query_reports_all_invalid_fields_without_echoing_input(client):
+    response = await client.post("/api/v1/queries/", json={
+        "user_name": "  ", "user_email": "not-an-email", "user_query": "private question marker " * 30,
+    })
+    assert response.status_code == 422
+    details = response.json()["detail"]
+    assert {tuple(item["loc"]) for item in details} == {
+        ("body", "user_name"), ("body", "user_email"), ("body", "user_query"),
+    }
+    assert all(set(item) == {"loc", "type", "msg"} for item in details)
+    assert "private question marker" not in response.text
+    assert "not-an-email" not in response.text

@@ -1,11 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, getUserId, logout } from "../services/api";
+import { api, getUserId, logout, setUsername } from "../services/api";
+import { connectionErrorText, errorText } from "../services/errors";
+import { phoneError, postalCodeError } from "../services/formValidation";
+import { editableProfile, profileChanges } from "../services/donorProfile";
 
 export default function DonorDashboard({ details = {} }) {
   const [form, setForm] = useState({
     id: details.id ?? "",
     name: details.name ?? "",
+    is_available: details.is_available ?? false,
     email: details.email ?? "",
     blood_group: details.blood_group ?? "",
     last_donated_date: details.last_donated_date ?? "",
@@ -29,6 +33,13 @@ export default function DonorDashboard({ details = {} }) {
   });
 
   const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
+  const signingOut = useRef(false);
+  const [logoutPending, setLogoutPending] = useState(false);
+  const savedProfile = useRef(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [reloadCount, setReloadCount] = useState(0);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const navigate = useNavigate();
@@ -36,23 +47,33 @@ export default function DonorDashboard({ details = {} }) {
   // Revokes the refresh token on the server, then clears the browser session. The access token already
   // issued stays valid until it expires (ACCESS_TOKEN_EXPIRE_MINUTES), so log out on shared computers.
   const handleLogout = async () => {
+    if (signingOut.current || submitting.current) return;
+    signingOut.current = true;
+    setLogoutPending(true);
     try {
       await logout();
     } catch {
-      // The local session is cleared even when the server cannot be reached.
+      navigate("/donor/login", { replace: true, state: { logoutFailed: true } });
+      return;
     }
-    navigate("/donor/login");
+    navigate("/donor/login", { replace: true, state: { loggedOut: true } });
   };
 
   // Load the logged-in donor's real record so the form shows (and saves) real data.
   useEffect(() => {
-    let cancelled = false;
-    api.getDonorById(getUserId()).then((d) => {
-      if (cancelled || !d?.id) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    api.getDonorById(getUserId(), "/donor/login", signal).then((d) => {
+      if (signal.aborted) return;
+      if (!d?.id) {
+        setLoadError(errorText(d, "Unable to load your profile. Please retry."));
+        return;
+      }
       setForm((prev) => ({
         ...prev,
         id: d.id,
         name: d.name ?? "",
+        is_available: editableProfile(d).is_available,
         email: d.email ?? "",
         blood_group: d.blood_group ?? "",
         last_donated_date: d.last_donated_date ?? "",
@@ -72,44 +93,66 @@ export default function DonorDashboard({ details = {} }) {
         country: d.address?.country ?? "",
         pincode: d.address?.pincode ?? "",
       }));
+      savedProfile.current = editableProfile(d);
+      setLoadError("");
+    }).catch((error) => {
+      if (!signal.aborted) setLoadError(connectionErrorText(error, "Unable to load your profile. Please retry."));
+    }).finally(() => {
+      if (!signal.aborted) setLoading(false);
     });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    return () => controller.abort();
+  }, [reloadCount]);
 
   const handleChange = (e) => {
-    const { name, value } = e.target;
-    setForm((prev) => ({ ...prev, [name]: value }));
+    const { name, value, type, checked } = e.target;
+    setSuccess("");
+    setForm((prev) => ({ ...prev, [name]: type === "checkbox" ? checked : value }));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting.current || signingOut.current || loading || loadError) return;
+    submitting.current = true;
     setError("");
     setSuccess("");
     setSaving(true);
 
     try {
-      const editable = ["name", "blood_group", "contact_number", "address", "city", "state", "pincode"];
-      const payload = Object.fromEntries(
-        editable.filter((k) => form[k] !== "" && form[k] != null).map((k) => [k, form[k]])
-      );
-      const res = await api.modifyDonorDetails(form.id || getUserId(), payload);
+      const payload = profileChanges(form, savedProfile.current);
+      if (!Object.keys(payload).length) {
+        setSuccess("No changes to save.");
+        return;
+      }
+      const contactError = payload.contact_number ? phoneError(payload.contact_number) : "";
+      const postalError = payload.pincode ? postalCodeError(payload.pincode) : "";
+      if (contactError || postalError) {
+        setError(contactError ? `Contact number: ${contactError}` : `Pincode: ${postalError}`);
+        return;
+      }
+      const res = await api.modifyDonorDetails(getUserId(), payload);
       if (res?.id) {
+        savedProfile.current = editableProfile(res);
+        setForm((prev) => ({
+          ...prev, ...savedProfile.current,
+          number_of_times_donated: res.number_of_times_donated,
+          last_donated_date: res.last_donated_date ?? "",
+        }));
+        // A save may finish after sign-out or after another account signs in.
+        if (getUserId() === res.id) setUsername(res.name);
         setSuccess("Details updated successfully!");
       } else {
-        const detail = Array.isArray(res?.detail) ? res.detail.map((d) => d.msg).join("; ") : res?.detail;
-        setError(detail || "Failed to save changes. Please try again.");
+        setError(errorText(res, "Failed to save changes. Please try again."));
       }
-    } catch {
-      setError("Failed to save changes. Please try again.");
+    } catch (error) {
+      setError(connectionErrorText(error, "Could not confirm your changes. Check your connection before retrying."));
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <div className="donor-dashboard-wrapper">
+    <main id="main-content" tabIndex={-1} className="donor-dashboard-wrapper">
       <style>{`
         .donor-dashboard-wrapper {
           margin: 0;
@@ -352,15 +395,19 @@ export default function DonorDashboard({ details = {} }) {
         <div style={{ display: "flex", gap: "0.75rem" }}>
           <button onClick={() => navigate("/")}>Back to Home</button>
           <Link to="/donor/privacy">Account privacy</Link>
-          <button onClick={handleLogout}>Log out</button>
+          <button type="button" disabled={logoutPending || saving} onClick={handleLogout}>{logoutPending ? "Signing out..." : "Log out"}</button>
         </div>
       </div>
 
       <h1 className="page-title">Donor Dashboard</h1>
+      {loading && <p role="status">Loading your profile...</p>}
+      {loadError && <div role="alert">{loadError}
+        <button type="button" onClick={() => { setLoading(true); setLoadError(""); setReloadCount(n => n + 1); }}>Retry profile</button>
+      </div>}
 
-      <form onSubmit={handleSubmit}>
-        {error && <div className="alert-error">{error}</div>}
-        {success && <div className="alert-success">{success}</div>}
+      <form onSubmit={handleSubmit} hidden={loading || Boolean(loadError)} inert={logoutPending} aria-busy={saving}>
+        {error && <div role="alert" className="alert-error">{error}</div>}
+        {success && <div role="status" className="alert-success">{success}</div>}
 
         {/* Section 1: Donor Details */}
         <fieldset>
@@ -374,15 +421,25 @@ export default function DonorDashboard({ details = {} }) {
           <p className="readonly-note">Read-only — contact support to change</p>
           <input type="email" id="email" name="email" value={form.email} readOnly />
 
+          <label htmlFor="name">Display Name:</label>
+          <input type="text" id="name" name="name" value={form.name} onChange={handleChange}
+            required minLength={2} maxLength={100} disabled={saving} />
+
           <label htmlFor="blood_group">Blood Group:</label>
           <input
             type="text"
             id="blood_group"
             name="blood_group"
             value={form.blood_group}
-            onChange={handleChange}
-            disabled={saving}
+            readOnly
           />
+          <p className="readonly-note">Blood group cannot be changed here. Contact LifeConnect to correct a record.</p>
+
+          <label htmlFor="is_available">
+            <input type="checkbox" id="is_available" name="is_available" checked={form.is_available}
+              onChange={handleChange} disabled={saving} /> Available for donation notifications
+          </label>
+          <p className="readonly-note">Matching also checks your account status and donation cooldown. Availability does not confirm medical eligibility.</p>
 
           <label htmlFor="last_donated_date">Last Donated Date:</label>
           <input
@@ -390,6 +447,7 @@ export default function DonorDashboard({ details = {} }) {
             id="last_donated_date"
             name="last_donated_date"
             value={form.last_donated_date}
+            placeholder="No donation recorded"
             readOnly
           />
 
@@ -424,6 +482,7 @@ export default function DonorDashboard({ details = {} }) {
         {/* Section 2: Personal Details */}
         <fieldset>
           <legend>Personal Details</legend>
+          <p className="readonly-note">You can update your contact number here. Other personal records require assistance from the LifeConnect team.</p>
 
           <label htmlFor="first_name">First Name:</label>
           <input
@@ -431,8 +490,7 @@ export default function DonorDashboard({ details = {} }) {
             id="first_name"
             name="first_name"
             value={form.first_name}
-            onChange={handleChange}
-            disabled={saving}
+            readOnly
           />
 
           <label htmlFor="last_name">Last Name:</label>
@@ -441,8 +499,7 @@ export default function DonorDashboard({ details = {} }) {
             id="last_name"
             name="last_name"
             value={form.last_name}
-            onChange={handleChange}
-            disabled={saving}
+            readOnly
           />
 
           <label htmlFor="age">Age:</label>
@@ -451,8 +508,7 @@ export default function DonorDashboard({ details = {} }) {
             id="age"
             name="age"
             value={form.age}
-            onChange={handleChange}
-            disabled={saving}
+            readOnly
           />
 
           <label htmlFor="contact_number">Contact Number:</label>
@@ -462,6 +518,9 @@ export default function DonorDashboard({ details = {} }) {
             name="contact_number"
             value={form.contact_number}
             onChange={handleChange}
+            required
+            maxLength={48}
+            title="Use 10 to 15 digits, with optional +, spaces, parentheses or hyphens"
             disabled={saving}
           />
 
@@ -471,22 +530,11 @@ export default function DonorDashboard({ details = {} }) {
             id="date_of_birth"
             name="date_of_birth"
             value={form.date_of_birth}
-            onChange={handleChange}
-            disabled={saving}
+            readOnly
           />
 
           <label htmlFor="marital_status">Marital Status:</label>
-          <select
-            id="marital_status"
-            name="marital_status"
-            value={form.marital_status}
-            onChange={handleChange}
-            disabled={saving}
-          >
-            <option value="">-- Select --</option>
-            <option value="single">Single</option>
-            <option value="married">Married</option>
-          </select>
+          <input id="marital_status" value={form.marital_status} readOnly />
 
           <label htmlFor="secondary_contact_number">Secondary Contact Number:</label>
           <input
@@ -494,8 +542,7 @@ export default function DonorDashboard({ details = {} }) {
             id="secondary_contact_number"
             name="secondary_contact_number"
             value={form.secondary_contact_number}
-            onChange={handleChange}
-            disabled={saving}
+            readOnly
           />
         </fieldset>
 
@@ -510,6 +557,9 @@ export default function DonorDashboard({ details = {} }) {
             name="address"
             value={form.address}
             onChange={handleChange}
+            required
+            minLength={5}
+            maxLength={200}
             disabled={saving}
           />
 
@@ -520,6 +570,9 @@ export default function DonorDashboard({ details = {} }) {
             name="city"
             value={form.city}
             onChange={handleChange}
+            required
+            minLength={1}
+            maxLength={45}
             disabled={saving}
           />
 
@@ -530,6 +583,9 @@ export default function DonorDashboard({ details = {} }) {
             name="state"
             value={form.state}
             onChange={handleChange}
+            required
+            minLength={1}
+            maxLength={45}
             disabled={saving}
           />
 
@@ -539,45 +595,25 @@ export default function DonorDashboard({ details = {} }) {
             id="country"
             name="country"
             value={form.country}
-            onChange={handleChange}
-            disabled={saving}
+            readOnly
           />
 
           <label htmlFor="pincode">Pincode:</label>
           <input
-            type="number"
+            type="text"
             id="pincode"
             name="pincode"
             value={form.pincode}
             onChange={handleChange}
+            required
+            minLength={5}
+            maxLength={10}
+            autoComplete="postal-code"
             disabled={saving}
           />
         </fieldset>
 
-        {/* Section 4: Disease Details */}
-        <fieldset>
-          <legend>Disease Details</legend>
-
-          <label htmlFor="disease_name">Disease Name:</label>
-          <input
-            type="text"
-            id="disease_name"
-            name="disease_name"
-            value={form.disease_name}
-            onChange={handleChange}
-            disabled={saving}
-          />
-
-          <label htmlFor="disease_description">Disease Description:</label>
-          <input
-            type="text"
-            id="disease_description"
-            name="disease_description"
-            value={form.disease_description}
-            onChange={handleChange}
-            disabled={saving}
-          />
-        </fieldset>
+        <p className="readonly-note">Donation history shows the totals and latest donation recorded by LifeConnect. Contact the team about missing records or health information.</p>
 
         <button type="submit" className="submit-btn" disabled={saving}>
           {saving ? "Saving..." : "Update Details"}
@@ -587,6 +623,6 @@ export default function DonorDashboard({ details = {} }) {
       <a href="/" className="return-link">
         Return to Home Page
       </a>
-    </div>
+    </main>
   );
 }

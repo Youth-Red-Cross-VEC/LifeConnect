@@ -92,10 +92,23 @@ http {{
             try:
                 context = await browser.new_context(ignore_https_errors=True)
                 page = await context.new_page()
+                page_errors = []
+                bundle_errors = []
+                page.on("pageerror", lambda error: page_errors.append(str(error)))
+
+                def capture_bundle_error(message):
+                    if message.type == "error" and message.location.get("url", "").startswith(origin + "/assets/"):
+                        bundle_errors.append(message.text)
+
+                page.on("console", capture_bundle_error)
                 await context.route("https://**/*", lambda route: route.continue_() if route.request.url.startswith("https://localhost:") else route.abort())
                 spa = await page.goto(origin + "/donor/login?privacy_marker=synthetic")
                 assert spa.status == 200 and "frame-ancestors 'none'" in spa.headers["content-security-policy"]
                 await page.locator('input[type="password"]').wait_for()
+                blood_banks_url = origin + "/api/v1/hospitals/blood-banks?page_size=200"
+                async with page.expect_response(lambda response: response.url == blood_banks_url) as banks:
+                    await page.goto(origin + "/blood-banks")
+                assert (await banks.value).status == 200
                 await page.goto(origin)
                 async def post(path, body=None):
                     return await page.evaluate("""async ([url, body]) => {
@@ -144,6 +157,8 @@ http {{
                 assert denied.status == 403
                 assert (await post(logout))[0] == 200 and not await context.cookies()
                 assert (await post(refresh))[0] == 401
+                assert not page_errors, page_errors
+                assert not bundle_errors, bundle_errors
             finally:
                 await browser.close()
     finally:

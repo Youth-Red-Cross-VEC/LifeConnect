@@ -47,6 +47,7 @@ from app.utils.emails import normalize_email
 from app.utils.dates import age_on, utcnow
 from app.services.audit_service import record_admin_action
 from app.services.refresh_session_service import revoke_all_for_user
+from app.services.erasure_service import lock_donor
 from app.api.auth.deps import get_current_donor, get_current_admin, get_current_donor_or_admin
 
 router = APIRouter(prefix="/donors", tags=["Donors"])
@@ -256,6 +257,9 @@ async def update_donor(
             detail="You can only update your own profile",
         )
 
+    # Serialize own-profile writes with erasure and account-state changes.
+    await lock_donor(session, donor_id)
+
     repo = DonorRepository(session)
     donor = await repo.get_by_id(donor_id)
 
@@ -263,12 +267,17 @@ async def update_donor(
         raise not_found_exception("Donor", donor_id)
 
     # Update fields if provided
+    await repo.isolate_shared_profile(
+        donor, contact=data.contact_number is not None,
+        address=any(getattr(data, field) is not None for field in ("address", "city", "state", "pincode")),
+    )
     # blood_group is deliberately not applied: changing it would silently alter who is notified
     # for a request. It stays immutable for donors and admins alike.
     if data.name is not None:
         donor.name = data.name
     if data.is_available is not None:
         donor.is_available = data.is_available
+        donor.availability_paused = not data.is_available
     if data.contact_number is not None:
         donor.personal_details.contact_number = data.contact_number
     for field in ("address", "city", "state", "pincode"):

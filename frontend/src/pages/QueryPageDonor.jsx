@@ -1,7 +1,13 @@
-import { errorText } from "../services/requests";
-import { useState } from "react";
+import TableScroll from "../components/TableScroll";
+import AsyncState from "../components/AsyncState";
+import { useApiData } from "../hooks/useApiData";
+import { unwrapList } from "../services/unwrap";
+import { connectionErrorText, errorText } from "../services/errors";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../services/api";
+
+const loadHistory = async (signal) => unwrapList(await api.getMyQueries(signal), "Unable to load your recent queries.");
 
 export default function QueryPageDonor() {
   const [form, setForm] = useState({
@@ -9,10 +15,12 @@ export default function QueryPageDonor() {
     user_email: "",
     user_query: "",
   });
-  const [queries, setQueries] = useState([]);
+  const history = useApiData(loadHistory, { initial: [], errorMessage: "Unable to load your recent queries. Check your connection." });
+  const queries = history.data;
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const submitting = useRef(false);
   const navigate = useNavigate();
 
   const handleChange = (e) => {
@@ -21,28 +29,35 @@ export default function QueryPageDonor() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting.current) return;
     setError("");
     setSuccess("");
+    const payload = { user_name: form.user_name.trim(), user_email: form.user_email.trim(), user_query: form.user_query.trim() };
+    if (!payload.user_name || Array.from(payload.user_query).length < 10) {
+      setError(!payload.user_name ? "Your name: Enter your name." : "Your query: Enter at least 10 characters.");
+      return;
+    }
+    submitting.current = true;
     setIsLoading(true);
     try {
-      const res = await api.submitQuery(form);
+      const res = await api.submitQuery(payload);
       if (res?.id) {
         setSuccess(res.message || "Your query has been submitted successfully. We will get back to you soon.");
         setForm({ user_name: "", user_email: "", user_query: "" });
-        // Refresh query list if backend returns updated list
-        if (res.queries) setQueries(res.queries);
+        history.reload();
       } else {
         setError(errorText(res, "Failed to submit query. Please try again."));
       }
-    } catch {
-      setError("Server error. Try again.");
+    } catch (error) {
+      setError(connectionErrorText(error, "Could not confirm submission. Check with LifeConnect before submitting again."));
     } finally {
+      submitting.current = false;
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="query-donor-wrapper">
+    <main id="main-content" tabIndex={-1} className="query-donor-wrapper">
       <style>{`
         .query-donor-wrapper {
           margin: 0;
@@ -311,8 +326,8 @@ export default function QueryPageDonor() {
       <h1 className="page-title">User Query Page</h1>
 
       <form onSubmit={handleSubmit}>
-        {error && <div className="alert-error">{error}</div>}
-        {success && <div className="alert-success">✅ {success}</div>}
+        {error && <div role="alert" className="alert-error">{error}</div>}
+        {success && <div role="status" className="alert-success">✅ {success}</div>}
 
         <fieldset>
           <legend>Submit Your Query</legend>
@@ -321,6 +336,7 @@ export default function QueryPageDonor() {
           <input
             type="text"
             id="user_name"
+            maxLength={55}
             name="user_name"
             value={form.user_name}
             onChange={handleChange}
@@ -333,6 +349,7 @@ export default function QueryPageDonor() {
           <input
             type="email"
             id="user_email"
+            maxLength={55}
             name="user_email"
             value={form.user_email}
             onChange={handleChange}
@@ -344,6 +361,7 @@ export default function QueryPageDonor() {
           <label htmlFor="user_query">Your Query</label>
           <textarea
             id="user_query"
+            maxLength={555}
             name="user_query"
             value={form.user_query}
             onChange={handleChange}
@@ -361,10 +379,12 @@ export default function QueryPageDonor() {
       <a href="/donor/dashboard" className="return-link">← Return to Dashboard</a>
 
       {/* Query History Table */}
-      {queries.length > 0 && (
-        <div className="table-wrapper">
-          <h2>Your Query History</h2>
-          <table>
+      <section className="table-wrapper" aria-labelledby="query-history-heading">
+          <h2 id="query-history-heading">Your Query History</h2>
+          <AsyncState isLoading={history.isLoading} error={history.error} onRetry={history.reload} skeleton="table"
+            loadingText="Loading your queries..." isEmpty={queries.length === 0} emptyText="You have no submitted queries yet.">
+          {queries.length === 100 && <p>Showing your 100 most recent queries.</p>}
+          <TableScroll label="Your query history table"><table>
             <thead>
               <tr>
                 <th>ID</th>
@@ -389,9 +409,9 @@ export default function QueryPageDonor() {
                 </tr>
               ))}
             </tbody>
-          </table>
-        </div>
-      )}
-    </div>
+          </table></TableScroll>
+          </AsyncState>
+      </section>
+    </main>
   );
 }

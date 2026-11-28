@@ -1,17 +1,12 @@
 import AdminBase from "./AdminBase";
 import RequestsTable from "../components/RequestsTable";
-import { useApiData } from "../hooks/useApiData";
+import { useRequestList } from "../hooks/useRequestList";
+import RequestPagination from "../components/RequestPagination";
 import { api } from "../services/api";
-import { unwrapList } from "../services/unwrap";
-
-const loadClosed = async () =>
-  unwrapList(await api.getClosedRequests(), "Failed to load closed requests.");
 
 export default function ClosedRequestsAdmin() {
-  const { data: requests, isLoading, error } = useApiData(loadClosed, {
-    initial: [],
-    errorMessage: "Server error. Could not load closed requests.",
-  });
+  const list = useRequestList(api.getClosedRequests, true);
+  const { data: requests, isLoading, error, reload } = list;
 
   return (
     <AdminBase active="closed-requests">
@@ -73,16 +68,18 @@ export default function ClosedRequestsAdmin() {
         .details-inner-table td { padding: 6px 8px; border: 1px solid #eee; font-size: 14px; }
       `}</style>
 
-      <main className="closed-requests-main">
+      <section className="closed-requests-main">
         <h1>Closed Blood Requests</h1>
         <RequestsTable
           requests={requests}
           isLoading={isLoading}
           error={error}
+          onRetry={reload}
           tableClass="closed-requests-table"
           emptyText="No closed requests."
         />
-      </main>
+        <RequestPagination {...list} />
+      </section>
     </AdminBase>
   );
 }

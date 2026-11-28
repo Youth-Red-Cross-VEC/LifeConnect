@@ -13,34 +13,34 @@ export const bloodRequestApi = {
       method: "GET",
     }, "/admin/login"),
 
-  getBloodRequest: (requestId) =>
+  getBloodRequest: (requestId, signal) =>
     request(`/api/v1/blood-requests/${encodeURIComponent(requestId)}`, {
-      method: "GET",
+      method: "GET", signal,
     }, "/admin/login"),
 
-  getPendingRequests: () =>
-    request("/api/v1/blood-requests/pending", {
-      method: "GET",
+  getPendingRequests: (params = {}, signal) =>
+    request(`/api/v1/blood-requests/pending?${new URLSearchParams(params)}`, {
+      method: "GET", signal,
     }, "/admin/login"),
 
-  getOngoingRequests: () =>
-    request("/api/v1/blood-requests/ongoing", {
-      method: "GET",
+  getOngoingRequests: (params = {}, signal) =>
+    request(`/api/v1/blood-requests/ongoing?${new URLSearchParams(params)}`, {
+      method: "GET", signal,
     }, "/admin/login"),
 
-  getClosedRequests: () =>
-    request("/api/v1/blood-requests/closed", {
-      method: "GET",
+  getClosedRequests: (params = {}, signal) =>
+    request(`/api/v1/blood-requests/closed?${new URLSearchParams(params)}`, {
+      method: "GET", signal,
     }, "/admin/login"),
 
-  getExpiredRequests: () =>
-    request("/api/v1/blood-requests/expired", {
-      method: "GET",
+  getExpiredRequests: (params = {}, signal) =>
+    request(`/api/v1/blood-requests/expired?${new URLSearchParams(params)}`, {
+      method: "GET", signal,
     }, "/admin/login"),
 
-  getDeclinedRequests: () =>
-    request("/api/v1/blood-requests/declined", {
-      method: "GET",
+  getDeclinedRequests: (params = {}, signal) =>
+    request(`/api/v1/blood-requests/declined?${new URLSearchParams(params)}`, {
+      method: "GET", signal,
     }, "/admin/login"),
 
   approveRequest: (requestId) =>

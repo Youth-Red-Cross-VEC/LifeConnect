@@ -4,7 +4,7 @@ export default function NotFound() {
   const navigate = useNavigate();
 
   return (
-    <div
+    <main id="main-content" tabIndex={-1}
       style={{
         minHeight: "100vh",
         display: "flex",
@@ -37,6 +37,6 @@ export default function NotFound() {
       >
         Return to Home
       </button>
-    </div>
+    </main>
   );
 }

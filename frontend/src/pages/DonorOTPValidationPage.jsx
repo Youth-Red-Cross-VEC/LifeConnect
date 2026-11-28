@@ -24,7 +24,7 @@ export default function DonorOTPValidationPage() {
   };
 
   return (
-    <div className="center" style={{ minHeight: "100vh" }}>
+    <main id="main-content" tabIndex={-1} className="center" style={{ minHeight: "100vh" }}>
       <div className="card narrow" style={{ maxWidth: "420px", width: "100%" }}>
         <h2 className="title" style={{ color: "#bf0001", textAlign: "center" }}>
           OTP Verification
@@ -64,6 +64,6 @@ export default function DonorOTPValidationPage() {
           <Link to="/donor/forgot-password" onClick={() => setReset(null)}>Request a new code</Link>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

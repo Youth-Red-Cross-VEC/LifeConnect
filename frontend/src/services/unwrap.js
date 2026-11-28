@@ -1,3 +1,5 @@
+import { connectionErrorText, errorText } from "./errors.js";
+
 // Turn the API client's "body or { detail }" answers into data-or-throw, so pages and
 // hooks have one way to handle failures instead of re-checking `res.detail` everywhere.
 
@@ -10,7 +12,7 @@ export class LoadError extends Error {
 }
 
 const failure = (res, fallback) =>
-  new LoadError((res && typeof res === "object" && (res.detail || res.error)) || fallback);
+  new LoadError(errorText(res, fallback));
 
 export function unwrapList(res, fallback = "Failed to load data.") {
   if (Array.isArray(res)) return res;
@@ -25,5 +27,5 @@ export function unwrapData(res, fallback = "Failed to load data.") {
 // The message to show for whatever a loader threw: our own LoadError text, otherwise the
 // generic message (network failures and bugs must not leak raw error text to users).
 export function messageFor(err, fallback) {
-  return err instanceof LoadError ? err.message : fallback;
+  return err instanceof LoadError ? err.message : connectionErrorText(err, fallback);
 }
