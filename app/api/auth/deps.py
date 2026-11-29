@@ -6,7 +6,9 @@ to protected endpoints. These are used as Depends() in route definitions.
 """
 
 from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.openapi.models import HTTPBearer
+from fastapi.security.base import SecurityBase
+from fastapi.security.utils import get_authorization_scheme_param
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, Dict, Any
 import logging
@@ -19,22 +21,34 @@ from app.api.auth.utils import decode_token
 
 logger = logging.getLogger(__name__)
 
-# ============================================================
-# OAuth2 CONFIGURATION
-# ============================================================
 
-oauth2_scheme = OAuth2PasswordBearer(
-    tokenUrl="/api/v1/auth/login",
-    auto_error=False
-)
+class AccessTokenBearer(SecurityBase):
+    """Document HTTP bearer auth and preserve the existing header parsing."""
+
+    scheme_name = "HTTPBearer"
+    model = HTTPBearer(
+        bearerFormat="JWT",
+        description=(
+            "Use the access token from a JSON login at /api/v1/auth/donor/login "
+            "or /api/v1/auth/admin/login."
+        ),
+    )
+
+    async def __call__(self, request: Request) -> str | None:
+        scheme, token = get_authorization_scheme_param(request.headers.get("Authorization"))
+        return token if scheme.lower() == "bearer" else None
+
+
+bearer_scheme = AccessTokenBearer()
 
 # ============================================================
 # MAIN AUTHENTICATION DEPENDENCIES
 # ============================================================
 
+
 async def get_current_user(
-    token: str = Depends(oauth2_scheme),
-    session: AsyncSession = Depends(get_db, scope="function")
+    token: str | None = Depends(bearer_scheme),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ) -> Dict[str, Any]:
     """
     Get current authenticated user from JWT token.
@@ -127,8 +141,8 @@ async def get_current_user(
 
 
 async def get_current_donor(
-    token: str = Depends(oauth2_scheme),
-    session: AsyncSession = Depends(get_db, scope="function")
+    token: str | None = Depends(bearer_scheme),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ) -> DonorDetail:
     """
     Get current authenticated donor.
@@ -175,8 +189,8 @@ async def get_current_donor(
 
 
 async def get_current_admin(
-    token: str = Depends(oauth2_scheme),
-    session: AsyncSession = Depends(get_db, scope="function")
+    token: str | None = Depends(bearer_scheme),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ) -> AdminDetails:
     """
     Get current authenticated admin.
@@ -235,7 +249,7 @@ async def require_super_admin(
 
 
 async def get_current_donor_or_admin(
-    token: str = Depends(oauth2_scheme),
+    token: str | None = Depends(bearer_scheme),
     session: AsyncSession = Depends(get_db, scope="function"),
 ) -> Dict[str, Any]:
     """
@@ -264,8 +278,7 @@ async def get_optional_donor_id(
     otherwise unusable token is treated as anonymous instead of rejected, so a stale token in the
     browser can never block a public form.
 
-    Reads the Authorization header directly rather than using the OAuth2 scheme dependency: that would
-    mark the route as secured in the OpenAPI document, but the route stays public.
+    Reads the header directly so the OpenAPI operation remains public.
     """
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token.strip():

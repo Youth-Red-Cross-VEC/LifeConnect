@@ -9,7 +9,7 @@ export const bloodRequestApi = {
     }),
 
   getBloodRequests: (status) =>
-    request(`/api/v1/blood-requests/${status}`, {
+    request(`/api/v1/blood-requests/${encodeURIComponent(status)}`, {
       method: "GET",
     }, "/admin/login"),
 
@@ -44,17 +44,17 @@ export const bloodRequestApi = {
     }, "/admin/login"),
 
   approveRequest: (requestId) =>
-    request(`/api/v1/blood-requests/${requestId}/approve`, {
+    request(`/api/v1/blood-requests/${encodeURIComponent(requestId)}/approve`, {
       method: "POST",
     }, "/admin/login"),
 
   declineRequest: (requestId, reason) =>
-    request(`/api/v1/blood-requests/${requestId}/decline${reason ? `?reason=${encodeURIComponent(reason)}` : ""}`, {
+    request(`/api/v1/blood-requests/${encodeURIComponent(requestId)}/decline${reason ? `?reason=${encodeURIComponent(reason)}` : ""}`, {
       method: "POST",
     }, "/admin/login"),
 
   closeRequest: (requestId, data) =>
-    request(`/api/v1/blood-requests/${requestId}/close`, {
+    request(`/api/v1/blood-requests/${encodeURIComponent(requestId)}/close`, {
       method: "POST",
       body: data,
     }, "/admin/login"),

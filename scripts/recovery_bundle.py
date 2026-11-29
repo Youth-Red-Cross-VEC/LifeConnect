@@ -10,6 +10,8 @@ import stat
 import subprocess
 from uuid import uuid4
 
+REVISION_PATTERN = r"[A-Za-z0-9_-]{1,32}"
+
 
 class RecoveryError(Exception):
     pass
@@ -70,7 +72,7 @@ def pg(command, *args):
 def revision(database):
     value = pg("psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-d", database, "-c",
                "SELECT version_num FROM public.alembic_version")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", value):
+    if not re.fullmatch(REVISION_PATTERN, value):
         raise RecoveryError("Expected one LifeConnect Alembic revision.")
     return value
 
@@ -116,12 +118,31 @@ def restore(args):
     manifest = args.bundle / "manifest.json"
     if private_file(manifest).st_size > 4096:
         raise RecoveryError("Invalid recovery manifest.")
-    metadata = json.loads(manifest.read_text(encoding="utf-8"))
+    try:
+        metadata = json.loads(manifest.read_text(encoding="utf-8"))
+    except (ValueError, RecursionError):
+        raise RecoveryError("Invalid recovery manifest.") from None
+    if (
+        not isinstance(metadata, dict)
+        or type(metadata.get("format")) is not int
+        or metadata["format"] != 1
+    ):
+        raise RecoveryError("Invalid recovery manifest.")
+    expected_revision = metadata.get("revision")
+    defaults = metadata.get("database_defaults")
+    if (
+        not isinstance(expected_revision, str)
+        or not re.fullmatch(REVISION_PATTERN, expected_revision)
+        or not isinstance(defaults, list)
+        or len(defaults) != 7
+        or any(value is not None and not isinstance(value, str) for value in defaults)
+    ):
+        raise RecoveryError("Invalid recovery manifest.")
     dump = args.bundle / "database.dump"
     private_file(dump)
-    if (not isinstance(metadata, dict) or metadata.get("format") != 1
-            or digest(dump) != metadata.get("database_sha256")
-            or certificates(args.bundle / "certificates") != metadata.get("certificates")):
+    if digest(dump) != metadata.get("database_sha256") or certificates(
+        args.bundle / "certificates"
+    ) != metadata.get("certificates"):
         raise RecoveryError("Bundle verification failed.")
     args.output.mkdir(mode=0o700)
     if certificates(args.bundle / "certificates", args.output / "certificates") != metadata["certificates"]:
@@ -130,11 +151,11 @@ def restore(args):
     # Fail on any collision. The caller cannot select an existing database as restore target.
     pg("createdb", "--maintenance-db=postgres", "--template=template0", name)
     print(f"Created isolated recovery database {name}", flush=True)
-    if database_defaults(name) != metadata.get("database_defaults"):
+    if database_defaults(name) != defaults:
         raise RecoveryError("New recovery database has incompatible locale defaults.")
     pg("pg_restore", "--single-transaction", "--exit-on-error", "--no-owner", "--no-acl",
        "--no-tablespaces", "-d", name, str(dump))
-    if revision(name) != metadata["revision"]:
+    if revision(name) != expected_revision:
         raise RecoveryError("Restored schema revision mismatch.")
     print("Paired restore verified. Keep application traffic and scheduled jobs disabled.")
 

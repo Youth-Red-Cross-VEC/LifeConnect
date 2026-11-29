@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core.scheduler import Scheduler
-from app.models.otp import OtpCode
+from app.models.otp import OtpCode, OtpFailureWindow
 from app.models.refresh_session import RefreshSession
 from app.tasks import scheduled_jobs
 
@@ -58,3 +58,26 @@ async def test_purge_preserves_replay_evidence_and_expiry_boundary(test_session,
         await scheduled_jobs.purge_expired_auth_records(_FakeDb(test_session))
     assert list(await test_session.scalars(select(RefreshSession.jti))) == ["revoked-live"]
     assert list(await test_session.scalars(select(OtpCode))) == []
+
+
+async def test_purge_preserves_active_otp_failure_budget(test_session, monkeypatch):
+    now = datetime(2026, 11, 26, 12)
+    monkeypatch.setattr(scheduled_jobs, "utcnow", lambda: now)
+    cutoff = now - timedelta(hours=1)
+    test_session.add_all([
+        OtpFailureWindow(purpose="admin_reset", email="otp@example.test", attempts=3,
+                         window_started_at=cutoff - timedelta(seconds=1)),
+        OtpFailureWindow(purpose="donor_enrollment", email="otp@example.test", attempts=4,
+                         window_started_at=cutoff),
+        OtpFailureWindow(purpose="donor_reset", email="otp@example.test", attempts=5,
+                         window_started_at=cutoff + timedelta(seconds=1)),
+    ])
+    await test_session.commit()
+
+    for _ in range(2):
+        await scheduled_jobs.purge_expired_auth_records(_FakeDb(test_session))
+
+    windows = list(await test_session.scalars(select(OtpFailureWindow)))
+    assert [(window.purpose, window.attempts, window.window_started_at) for window in windows] == [
+        ("donor_reset", 5, cutoff + timedelta(seconds=1)),
+    ]

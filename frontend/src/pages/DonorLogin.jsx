@@ -1,5 +1,6 @@
 import { connectionErrorText, errorText } from "../services/errors";
 import { passwordLengthError } from "../services/formValidation";
+import { loginDestination } from "../services/loginDestination";
 import { useState, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useGoogleReCaptcha } from "react-google-recaptcha-v3";
@@ -52,9 +53,7 @@ export default function DonorLogin() {
         setUserType("donor");
         setUserId(res.user_id || "");
         setUsername(res.username || "");
-        const destination = state?.from?.pathname;
-        navigate(destination?.startsWith("/donor/") && !destination.includes("//")
-          ? destination : "/donor/dashboard", { replace: true });
+        navigate(loginDestination(state?.from, "donor"), { replace: true });
       } else {
         setError(errorText(res, "Invalid credentials"));
       }

@@ -153,6 +153,16 @@ async def generate_certificate(
 @router.get(
     "/download/{filename}",
     summary="Download a certificate",
+    response_class=Response,
+    responses={
+        200: {
+            "content": {
+                "image/png": {"schema": {"type": "string", "format": "binary"}},
+                "text/plain": {"schema": {"type": "string"}},
+            },
+            "headers": {"Content-Disposition": {"schema": {"type": "string"}}},
+        },
+    },
 )
 async def download_certificate(
     filename: Annotated[str, ApiPath(max_length=180)],

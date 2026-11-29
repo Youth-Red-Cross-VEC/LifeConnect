@@ -38,12 +38,7 @@ async def try_job_lock(session: AsyncSession, job_name: str) -> bool:
 
 
 def _scheduler_today() -> date:
-    """Today's date in the scheduler's configured timezone.
-
-    The server (and everything stored) runs in UTC, but "midnight" for the job means midnight where
-    the users are. Around UTC 00:00 the two can be different days, so a UTC date would expire
-    requests a day early or late.
-    """
+    """Today's date in the configured timezone for donor cooldowns."""
 
     return datetime.now(ZoneInfo(get_settings().SCHEDULER_TIMEZONE)).date()
 
@@ -59,7 +54,7 @@ async def expire_blood_requests(db: Database) -> None:
                 logger.info("expire_blood_requests already running elsewhere; skipping")
                 return
             repo = BloodRequestRepository(session)
-            count = await repo.expire_overdue_requests(_scheduler_today())
+            count = await repo.expire_overdue_requests(utcnow())
             logger.info(f"Expired {count} blood request(s)")
     except Exception as e:
         logger.error(f"Error in expire_blood_requests: {type(e).__name__}")

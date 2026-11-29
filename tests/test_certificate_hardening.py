@@ -103,44 +103,34 @@ async def test_placeholder_is_written_as_utf8_whatever_the_platform_default(serv
 
 # ------------------------------------------------------------------ attachment header
 
-def _disposition(filename: str) -> str:
+def _disposition(path: Path) -> str:
+    from PIL import Image
+
+    with Image.new("RGB", (1, 1)) as image:
+        image.save(path, format="PNG")
     message = MIMEMultipart()
-    asyncio.run(EmailService(get_settings())._attach_file(message, _file(filename)))
+    asyncio.run(EmailService(get_settings())._attach_file(message, path))
     return message.get_payload()[0]["Content-Disposition"]
 
 
-def _file(filename: str) -> Path:
-    path = Path(__file__).parent / "_attach_tmp" / filename
-    path.parent.mkdir(exist_ok=True)
-    from PIL import Image
-    with Image.new("RGB", (1, 1)) as image:
-        image.save(path, format="PNG")
-    return path
-
-
-@pytest.fixture(autouse=True)
-def _cleanup_attachments():
-    yield
-    import shutil
-    shutil.rmtree(Path(__file__).parent / "_attach_tmp", ignore_errors=True)
-
-
-def test_attachment_filename_is_quoted():
-    assert _disposition("Asha_20261005_120000_certificate.png") == (
+def test_attachment_filename_is_quoted(tmp_path):
+    assert _disposition(tmp_path / "Asha_20261005_120000_certificate.png") == (
         'attachment; filename="Asha_20261005_120000_certificate.png"'
     )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows forbids some of these characters in file names")
-def test_attachment_filename_cannot_break_out_of_the_header():
-    header = _disposition('a b";x=y.png')
+def test_attachment_filename_cannot_break_out_of_the_header(tmp_path):
+    header = _disposition(tmp_path / 'a b";x=y.png')
     assert header.startswith("attachment; filename=")
     assert 'filename="a b";x=y.png"' not in header  # the quote and semicolon are escaped or encoded
 
 
-def test_attachment_filename_with_a_space_stays_one_parameter():
-    header = _disposition("two words.png")
+def test_attachment_filename_with_a_space_stays_one_parameter(tmp_path):
+    header = _disposition(tmp_path / "two words.png")
     assert header == 'attachment; filename="two words.png"'
+
+
 async def test_email_with_unusable_attachment_is_not_sent(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
     from app.services import email_service

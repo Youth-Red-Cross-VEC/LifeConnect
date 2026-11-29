@@ -18,19 +18,10 @@ export default function ProtectedRoute({ children, type }) {
   const userType = getUserType();
   const location = useLocation();
 
-  // Not authenticated at all — redirect to appropriate login
-  if (!token) {
+  const wrongRole = (type === "admin" || type === "donor") && userType !== type;
+  if (!token || wrongRole) {
     const loginPath = type === "admin" ? "/admin/login" : "/donor/login";
     return <Navigate to={loginPath} state={{ from: location }} replace />;
-  }
-
-  // Authenticated but wrong user type
-  if (type === "admin" && userType !== "admin") {
-    return <Navigate to="/admin/login" replace />;
-  }
-
-  if (type === "donor" && userType !== "donor") {
-    return <Navigate to="/donor/login" replace />;
   }
 
   return children;

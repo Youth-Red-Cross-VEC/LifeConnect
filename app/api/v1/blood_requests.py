@@ -46,6 +46,13 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/blood-requests", tags=["Blood Requests"])
 
+REQUEST_PAGE_HEADERS = {
+    "X-Total-Count": {
+        "description": "Total number of requests with this status before pagination.",
+        "schema": {"type": "integer", "minimum": 0},
+    },
+}
+
 
 async def _send_donation_certificates(
     sessions: async_sessionmaker[AsyncSession], donor_ids: list[str], donation_date: str, location: str, response_id: str, admin_id: str,
@@ -169,7 +176,11 @@ async def create_blood_request(
     return BloodRequestResponse.model_validate(new_request)
 
 
-@router.get("/pending", response_model=List[BloodRequestListResponse])
+@router.get(
+    "/pending",
+    response_model=List[BloodRequestListResponse],
+    responses={200: {"headers": REQUEST_PAGE_HEADERS}},
+)
 async def get_pending_requests(
     response: Response,
     page: int = Query(default=1, ge=1, le=100000),
@@ -185,7 +196,11 @@ async def get_pending_requests(
     return [BloodRequestListResponse.model_validate(r) for r in requests]
 
 
-@router.get("/ongoing", response_model=List[BloodRequestListResponse])
+@router.get(
+    "/ongoing",
+    response_model=List[BloodRequestListResponse],
+    responses={200: {"headers": REQUEST_PAGE_HEADERS}},
+)
 async def get_ongoing_requests(
     response: Response,
     page: int = Query(default=1, ge=1, le=100000),
@@ -469,8 +484,7 @@ async def get_request_stats(
     """Get blood request statistics (admin only)."""
     repo = BloodRequestRepository(session)
 
-    status_stats = await repo.get_status_stats()
-    blood_group_stats = await repo.get_blood_group_stats()
+    status_stats, blood_group_stats = await repo.get_status_and_blood_group_stats()
 
     return {
         "by_status": status_stats,

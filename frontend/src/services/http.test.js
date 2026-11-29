@@ -202,6 +202,36 @@ test("an abandoned read's late 401 does not start or rotate the shared session",
   assert.deepEqual(redirects, []);
 });
 
+test("aborting a caller waiting for refresh leaves another caller's refresh and retry intact", async () => {
+  const cancellation = new AbortController();
+  let releaseRefresh;
+  const { client, calls, session, redirects } = setup({
+    stored: { lc_token: "OLD", lc_user_id: "DON-1", lc_user_type: "donor" },
+    script: {
+      "GET /abandoned": response(401, {}),
+      "GET /continued": [response(401, {}), response(200, { ok: true })],
+      "POST /api/v1/auth/refresh": () => new Promise(resolve => { releaseRefresh = resolve; }),
+    },
+  });
+  const abandoned = client.request("/abandoned", { signal: cancellation.signal });
+  const continued = client.request("/continued");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(typeof releaseRefresh, "function");
+  const expectedFailure = assert.rejects(abandoned, { name: "AbortError" });
+  cancellation.abort();
+  await expectedFailure;
+
+  const refreshes = calls.filter(call => call.url.endsWith("/auth/refresh"));
+  assert.equal(refreshes.length, 1);
+  assert.equal(refreshes[0].init.signal.aborted, false);
+  releaseRefresh(response(200, { access_token: "NEW", user_type: "donor", user_id: "DON-1" }));
+  assert.deepEqual(await continued, { ok: true });
+  assert.equal(calls.filter(call => call.url.endsWith("/abandoned")).length, 1);
+  assert.equal(calls.at(-1).init.headers.Authorization, "Bearer NEW");
+  assert.equal(session.getToken(), "NEW");
+  assert.deepEqual(redirects, []);
+});
+
 test("P2-32: blob downloads return a Blob and send the bearer token", async () => {
   const { client, calls } = setup({
     stored: { lc_token: "T" },

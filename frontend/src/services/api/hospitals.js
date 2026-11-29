@@ -25,13 +25,13 @@ export const hospitalApi = {
   },
 
   updateHospital: (hospitalId, data) =>
-    request(`/api/v1/hospitals/${hospitalId}`, {
+    request(`/api/v1/hospitals/${encodeURIComponent(hospitalId)}`, {
       method: "PATCH",
       body: data,
     }, "/admin/login"),
 
   deleteHospital: (hospitalId) =>
-    request(`/api/v1/hospitals/${hospitalId}`, {
+    request(`/api/v1/hospitals/${encodeURIComponent(hospitalId)}`, {
       method: "DELETE",
     }, "/admin/login"),
 

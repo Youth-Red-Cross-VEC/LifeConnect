@@ -51,7 +51,7 @@ async def test_expiration_respects_every_status(test_session, source):
     request = await insert_request(test_session, status=source.value)
     request.due_date = utcnow() - timedelta(days=1)
     await test_session.commit()
-    count = await BloodRequestRepository(test_session).expire_overdue_requests(utcnow().date())
+    count = await BloodRequestRepository(test_session).expire_overdue_requests(utcnow())
     allowed = can_transition(source.value, S.EXPIRED)
     assert count == int(allowed)
     await test_session.refresh(request)

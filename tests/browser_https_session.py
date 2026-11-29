@@ -1,18 +1,24 @@
 """Opt-in HTTPS Edge journey with real Nginx, Uvicorn and disposable SQLite accounts."""
 import asyncio
 import os
+import re
 import shutil
 import socket
 import subprocess
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 import pytest
 import uvicorn
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 from app.config import get_settings
+from app.core.exceptions import ExternalServiceError
 from app.main import app
+from app.models.hospital import HospitalDetails
+from app.repositories.hospital import HospitalRepository
 from app.services.certificate_service import CertificateService, get_certificate_service
+from tests.browser_donor_reset import DIST
 from tests.helpers import insert_admin
 
 
@@ -31,6 +37,12 @@ async def test_https_session_and_certificate(client, test_session, tmp_path, mon
     from tests.helpers import insert_donor
     await insert_donor(test_session)
     await insert_admin(test_session)
+    hospital_id = "HSP-contract#A%?"
+    test_session.add(HospitalDetails(
+        id=hospital_id, hospital_name="Synthetic Contract Hospital", hospital_address="1 Test Street",
+        city="Chennai", state="TN", country="India", pincode="600001",
+    ))
+    await test_session.commit()
     monkeypatch.setattr(get_settings(), "APP_ENV", "production")
     service = CertificateService(output_dir=str(tmp_path / "certificates"))
     monkeypatch.setitem(app.dependency_overrides, get_certificate_service, lambda: service)
@@ -43,7 +55,7 @@ async def test_https_session_and_certificate(client, test_session, tmp_path, mon
     (tmp_path / "temp").mkdir()
     site = (Path(__file__).resolve().parents[1] / "frontend/nginx-site.conf").read_text()
     frontend = Path(__file__).resolve().parents[1] / "frontend"
-    dist = (frontend / "dist").as_posix()
+    dist = DIST.as_posix()
     site = site.replace("root /usr/share/nginx/html;", f'root "{dist}";')
     snippets = tmp_path / "snippets"
     snippets.mkdir()
@@ -134,6 +146,46 @@ http {{
                 await page.goto(origin)
                 status, _ = await post(refresh)
                 assert status == 200 and (await context.cookies())[0]["value"] != cookie["value"]
+
+                hospital_api = origin + "/api/v1/hospitals/" + quote(hospital_id, safe="")
+                async with page.expect_response(lambda res: res.url == hospital_api) as hospital:
+                    await page.goto(origin + "/admin/hospitals/manage?" + urlencode({"id": hospital_id}))
+                assert (await hospital.value).status == 200
+                name_field = page.get_by_label("Hospital Name:", exact=True)
+                await expect(name_field).to_have_value("Synthetic Contract Hospital")
+                await name_field.fill("Updated Contract Hospital")
+                async with page.expect_response(lambda res: res.request.method == "PATCH") as saved:
+                    await page.get_by_role("button", name="Update Details", exact=True).click()
+                result = await saved.value
+                assert result.url == hospital_api
+                assert result.status == 200
+                assert (await result.request.header_value("authorization")).startswith("Bearer ")
+                body = await result.json()
+                assert body["id"] == hospital_id and body["hospital_name"] == "Updated Contract Hospital"
+                await expect(page.get_by_role("status")).to_have_text("Details updated successfully.")
+
+                async def unavailable(*args, **kwargs):
+                    raise ExternalServiceError("synthetic private provider", "synthetic diagnostic")
+
+                await name_field.fill("Retry Contract Hospital")
+                with monkeypatch.context() as scoped:
+                    scoped.setattr(HospitalRepository, "get_by_id", unavailable)
+                    async with page.expect_response(lambda res: res.request.method == "PATCH") as failed:
+                        await page.get_by_role("button", name="Update Details", exact=True).click()
+                    failure = await failed.value
+                    assert failure.url == hospital_api and failure.status == 503
+                    body = await failure.json()
+                    assert set(body) == {"detail", "error_id"}
+                    assert body["detail"] == "External service unavailable"
+                    assert re.fullmatch(r"[a-f0-9]{32}", body["error_id"])
+                    await expect(page.get_by_role("alert")).to_have_text(
+                        f"External service unavailable (Reference: {body['error_id']})",
+                    )
+                    await expect(name_field).to_have_value("Retry Contract Hospital")
+                await page.get_by_role("button", name="Update Details", exact=True).click()
+                await expect(page.get_by_role("status")).to_have_text("Details updated successfully.")
+                await page.reload()
+                await expect(name_field).to_have_value("Retry Contract Hospital")
 
                 headers = {"Authorization": "Bearer " + account["access_token"]}
                 generated = await context.request.post(origin + "/api/v1/certificates/generate", headers=headers,

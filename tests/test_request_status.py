@@ -1,6 +1,6 @@
 """Blood request status transitions are defined once and enforced by the API."""
 
-from datetime import date
+from datetime import datetime
 
 import pytest
 from httpx import AsyncClient
@@ -66,11 +66,11 @@ async def test_update_status_rejects_unknown_status(test_session):
 @pytest.mark.asyncio
 async def test_overdue_expiry_uses_transition_sources(test_session):
     req = await insert_request(test_session, 4, status="Pending")
-    req.due_date = date(2000, 1, 1)
-    await test_session.commit()
+    req.due_date = datetime(2000, 1, 1)
     overdue_approved = await insert_request(test_session, 5, status="Approved")
-    overdue_approved.due_date = date(2000, 1, 1)
+    overdue_approved.due_date = datetime(2000, 1, 1)
+    await test_session.commit()
     repo = BloodRequestRepository(test_session)
-    assert await repo.expire_overdue_requests(date.today()) == 2
+    assert await repo.expire_overdue_requests(utcnow()) == 2
     rows = {r.id: r.status for r in (await test_session.execute(select(BloodRequestDetails))).scalars()}
     assert rows["REQ-4"] == "Expired" and rows["REQ-5"] == "Expired"

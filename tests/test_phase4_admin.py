@@ -1,6 +1,8 @@
 """Administrator dashboard accuracy and stable collection pagination."""
 from datetime import datetime
 
+from sqlalchemy import event
+
 from app.models.hospital import HospitalDetails
 from tests.helpers import insert_admin, insert_donor, insert_request
 
@@ -20,6 +22,47 @@ async def test_dashboard_analytics_matches_actual_records(admin_client, test_ses
     assert groups.json()["O+"] == {"total": 2, "active": 1}
     months = await admin_client.get("/api/v1/analytics/requests/monthly")
     assert sum(row["count"] for row in months.json()) == 5
+
+
+async def test_request_breakdowns_roll_up_both_dimensions_and_preserve_legacy_status(admin_client, test_session):
+    dashboard_path = "/api/v1/analytics/dashboard"
+    summary_path = "/api/v1/blood-requests/stats/summary"
+    empty = await admin_client.get(dashboard_path)
+    assert empty.status_code == 200
+    assert empty.json()["donors"] == {"total": 0, "active": 0}
+    assert empty.json()["requests_by_blood_group"] == {}
+
+    for n, (status, group) in enumerate(
+        (("Pending", "O+"), ("Pending", "A+"), ("Approved", "O+"), ("Not Approved", "O+")), start=1,
+    ):
+        await insert_request(test_session, n, status=status, blood_group=group)
+
+    statements = []
+
+    def record_select(_conn, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().startswith("SELECT"):
+            statements.append(statement)
+
+    engine = test_session.bind.sync_engine
+    event.listen(engine, "before_cursor_execute", record_select)
+    try:
+        dashboard = await admin_client.get(dashboard_path)
+        summary = await admin_client.get(summary_path)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_select)
+
+    assert dashboard.status_code == summary.status_code == 200
+    assert sum("FROM blood_request_details" in query for query in statements) == 2
+    assert sum("FROM donor_details" in query for query in statements) == 1
+    assert dashboard.json()["requests"] == {
+        "pending": 2, "ongoing": 1, "closed": 0, "expired": 0, "declined": 0, "total": 4,
+    }
+    assert dashboard.json()["requests_by_blood_group"] == {"O+": 3, "A+": 1}
+    assert summary.json() == {
+        "by_status": {"Pending": 2, "Approved": 1, "Not Approved": 1},
+        "by_blood_group": {"O+": 3, "A+": 1},
+        "total": 4,
+    }
 
 
 async def test_admin_and_donor_pages_break_timestamp_ties_deterministically(admin_client, test_session):

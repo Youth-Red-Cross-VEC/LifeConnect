@@ -1,5 +1,6 @@
 import { connectionErrorText, errorText } from "../services/errors";
 import { passwordLengthError } from "../services/formValidation";
+import { loginDestination } from "../services/loginDestination";
 import { useState, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useGoogleReCaptcha } from "react-google-recaptcha-v3";
@@ -52,9 +53,7 @@ const AdminLogin = () => {
         setUserType("admin");
         setUserId(res.user_id || "");
         setUsername(res.username || "Admin");
-        const destination = state?.from?.pathname;
-        navigate(destination?.startsWith("/admin/") && !destination.includes("//")
-          ? destination : "/admin/dashboard", { replace: true });
+        navigate(loginDestination(state?.from, "admin"), { replace: true });
       } else {
         setError(errorText(res, "Invalid credentials"));
       }

@@ -87,7 +87,14 @@ async def test_creation_search_retry_duplicate_guard_and_private_confirmation(cl
 
 async def test_pending_details_pagination_error_body_approval_and_decline(client, test_session, monkeypatch):
     await insert_admin(test_session)
-    await insert_donor(test_session)
+    eligible = await insert_donor(test_session)
+    await insert_donor(test_session, 2, blood_group="A+")
+    await insert_donor(test_session, 3, active=False)
+    paused = await insert_donor(test_session, 4)
+    paused.availability_paused = True
+    paused.is_available = False
+    cooling_down = await insert_donor(test_session, 5)
+    cooling_down.last_donated_date = utcnow() - timedelta(days=1)
     for n in range(1, 27):
         request = await insert_request(test_session, n, status="Pending")
         request.patient_name = f"Patient {n}"
@@ -154,6 +161,8 @@ async def test_pending_details_pagination_error_body_approval_and_decline(client
             await expect(page.get_by_text("Patient 1", exact=True)).not_to_be_visible()
             assert len(approves) == 2
             notifications.assert_awaited_once()
+            messages, = notifications.await_args.args
+            assert [message["to"] for message in messages] == [eligible.email]
             assert (await test_session.get(AdminDetails, "ADM-1")).approved_donation_count == 1
             # Refresh after mutation fills the vacated page slot instead of skipping Patient 26.
             await expect(page.get_by_role("button", name="View Details")).to_have_count(25)

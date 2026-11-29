@@ -39,7 +39,8 @@ test("frontend API requests match the backend contract snapshot", async (t) => {
   const email = "donor@example.com";
   const password = "SyntheticPassword123";
   const otp = "123456";
-  const id = "contract-id";
+  const id = "contract#id%?";
+  const queryId = 23;
   const filename = "Contract certificate.png";
   const date = "2026-01-15";
   const page = { page: 2, page_size: 25 };
@@ -70,13 +71,56 @@ test("frontend API requests match the backend contract snapshot", async (t) => {
     updateHospital: [id, hospital], deleteHospital: [id],
     submitQuery: [{ user_email: email, user_name: "Test Donor", user_query: "Test question" }],
     getMyQueries: [], getQueries: [{ ...page, status: "pending" }],
-    replyToQuery: [id, { admin_response: "Test answer" }], deleteQuery: [id],
+    replyToQuery: [queryId, { admin_response: "Test answer" }], deleteQuery: [queryId],
     myErasure: [], submitErasure: [password], pendingErasures: [], reviewErasure: [id, "approve"],
     generateCertificate: [{ donor_id: id, donation_date: date, send_email: false }],
     listCertificates: [offset], deleteCertificate: [filename],
     queueCertificateEmail: [filename, id], downloadCertificate: [filename],
   };
   assert.deepEqual(Object.keys(args).sort(), Object.keys(api).sort());
+
+  const expected = {
+    activateAdmin: "PATCH /admins/{admin_id}/activate", deactivateAdmin: "PATCH /admins/{admin_id}/deactivate",
+    getAdminAnalytics: "GET /analytics/dashboard", getAdminDashboardData: "GET /analytics/dashboard",
+    getAdminProfile: "GET /admins/me/profile", getAdmins: "GET /admins/",
+    getDonorGroupStats: "GET /analytics/donors/by-blood-group", getMonthlyRequestStats: "GET /analytics/requests/monthly",
+    updateAdminDetails: "PUT /admins/{admin_id}",
+    adminLogin: "POST /auth/admin/login", adminSignup: "POST /admins/register", adminInvite: "POST /admins/invite",
+    adminForgotPassword: "POST /auth/admin/password-reset/request", adminNewPassword: "POST /auth/admin/password-reset/confirm",
+    donorLogin: "POST /auth/donor/login", donorRegistrationCode: "POST /donors/register/code", donorRegister: "POST /donors/register",
+    donorForgotPassword: "POST /auth/donor/password-reset/request", donorNewPassword: "POST /auth/donor/password-reset/confirm",
+    getDonors: "GET /donors/", getDonorById: "GET /donors/{donor_id}", modifyDonorDetails: "PATCH /donors/{donor_id}",
+    activateDonor: "POST /donors/{donor_id}/activate", deactivateDonor: "POST /donors/{donor_id}/deactivate",
+    generateBloodRequest: "POST /blood-requests/", getBloodRequests: "GET /blood-requests/pending",
+    getBloodRequest: "GET /blood-requests/{request_id}", getPendingRequests: "GET /blood-requests/pending",
+    getOngoingRequests: "GET /blood-requests/ongoing", getClosedRequests: "GET /blood-requests/closed",
+    getExpiredRequests: "GET /blood-requests/expired", getDeclinedRequests: "GET /blood-requests/declined",
+    approveRequest: "POST /blood-requests/{request_id}/approve", declineRequest: "POST /blood-requests/{request_id}/decline",
+    closeRequest: "POST /blood-requests/{request_id}/close", getRequestStats: "GET /blood-requests/stats/summary",
+    getBloodBanks: "GET /hospitals/blood-banks", getHospitals: "GET /hospitals/",
+    getHospital: "GET /hospitals/{hospital_id}", getHospitalAutofill: "GET /hospitals/autofill",
+    addHospital: "POST /hospitals/", updateHospital: "PATCH /hospitals/{hospital_id}", deleteHospital: "DELETE /hospitals/{hospital_id}",
+    submitQuery: "POST /queries/", getMyQueries: "GET /queries/my-queries", getQueries: "GET /queries/",
+    replyToQuery: "POST /queries/{query_id}/reply", deleteQuery: "DELETE /queries/{query_id}",
+    myErasure: "GET /privacy/erasure-requests/mine", submitErasure: "POST /privacy/erasure-requests",
+    pendingErasures: "GET /privacy/erasure-requests", reviewErasure: "PATCH /privacy/erasure-requests/{request_id}",
+    generateCertificate: "POST /certificates/generate", listCertificates: "GET /certificates/",
+    deleteCertificate: "DELETE /certificates/{filename}", queueCertificateEmail: "POST /certificates/send-email",
+    downloadCertificate: "GET /certificates/download/{filename}", restoreSession: "POST /auth/refresh", logout: "POST /auth/logout",
+  };
+  assert.deepEqual(Object.keys(expected).sort(), [...Object.keys(api), "restoreSession", "logout"].sort());
+
+  const expectedQuery = {
+    getAdmins: { ...page, active_only: true }, getDonors: { ...page, blood_group: "O+", search: "Test" },
+    getPendingRequests: page, getOngoingRequests: page, getClosedRequests: offset, getExpiredRequests: offset,
+    getDeclinedRequests: offset, declineRequest: { reason: "Test reason" },
+    getBloodBanks: { ...page, city: "Chennai" }, getHospitals: { ...page, search: "Test" },
+    getHospitalAutofill: { q: "Test" }, getQueries: { ...page, status: "pending" },
+    listCertificates: offset, queueCertificateEmail: { filename, donor_id: id },
+  };
+  const transformedBodies = {
+    donorRegistrationCode: { email }, submitErasure: { current_password: password }, reviewErasure: { decision: "approve" },
+  };
 
   const fetch = t.mock.method(globalThis, "fetch", async (url) => new URL(url).pathname.includes("/download/")
     ? new Response("sample image bytes", { headers: { "Content-Type": "image/png" } })
@@ -85,11 +129,16 @@ test("frontend API requests match the backend contract snapshot", async (t) => {
   function checkRequest(name) {
     const { arguments: [url, options] } = fetch.mock.calls.at(-1);
     const { pathname, searchParams } = new URL(url);
-    const route = decodeURIComponent(pathname).replace(id, "{}").replace(filename, "{}");
-    const method = options.method || "GET";
-    const key = Object.keys(operations).find(operation => operation.replace(/\{[^}]+\}/g, "{}") === `${method} ${route}`);
-    assert.ok(key, `${name}: ${method} ${pathname} is missing from the backend contract`);
+    const [method, route] = expected[name].split(" ");
+    const key = `${method} /api/v1${route}`;
+    assert.ok(operations[key], `${name}: ${key} is missing from the backend contract`);
+    const pathValues = { filename, query_id: queryId };
+    const encoded = route.replace(/\{([^}]+)\}/g, (_, param) => encodeURIComponent(pathValues[param] ?? id));
+    assert.equal(pathname, `/api/v1${encoded}`, name);
+    assert.equal(options.method || "GET", method, name);
     assert.equal(options.credentials, "include", name);
+    const query = new URLSearchParams(expectedQuery[name]);
+    assert.deepEqual([...searchParams].sort(), [...query].sort(), `${name}: query values`);
 
     const params = operations[key].params.filter(param => param.startsWith("query:")).map(param => param.split(":"));
     for (const param of searchParams.keys()) {
@@ -106,6 +155,7 @@ test("frontend API requests match the backend contract snapshot", async (t) => {
     }
     assert.equal(options.headers["Content-Type"], "application/json", name);
     const fields = JSON.parse(options.body);
+    assert.deepEqual(fields, transformedBodies[name] ?? args[name].at(-1), `${name}: request body values`);
     for (const [field, type] of Object.entries(schemas[body])) {
       if (!type.endsWith("?")) assert.ok(Object.hasOwn(fields, field), `${name}: missing body field ${field}`);
     }

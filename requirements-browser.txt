@@ -1,0 +1,2 @@
+# CI browser tests install this alongside requirements-dev.txt.
+playwright==1.65.2

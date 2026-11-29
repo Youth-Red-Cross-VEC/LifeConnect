@@ -8,7 +8,7 @@ export const adminApi = {
   getMonthlyRequestStats: (signal) => request("/api/v1/analytics/requests/monthly", { signal }, "/admin/login"),
   // ── Admin Profile ──
   updateAdminDetails: (adminId, data) =>
-    request(`/api/v1/admins/${adminId}`, {
+    request(`/api/v1/admins/${encodeURIComponent(adminId)}`, {
       method: "PUT",
       body: data,
     }, "/admin/login"),

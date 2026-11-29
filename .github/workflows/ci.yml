@@ -8,13 +8,29 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
+# Fixtures supply the signing key and mock external providers. These settings keep
+# accidental connections confined to the runner or reserved test domains.
+env:
+  DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+  GOOGLE_MAPS_API_KEY: synthetic
+  GOOGLE_MAPS_BASE_URL: http://127.0.0.1:1/
+  MAIL_SERVER: 127.0.0.1
+  MAIL_USERNAME: synthetic
+  MAIL_PASSWORD: synthetic
+  MAIL_FROM: sender@example.com
+
 jobs:
   backend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     services:
       redis:
         image: redis:7.4-alpine
-        ports: ["127.0.0.1:6379:6379"]
+        ports: ["127.0.0.1:16379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
       postgres:
@@ -23,13 +39,15 @@ jobs:
           POSTGRES_USER: lifeconnect
           POSTGRES_PASSWORD: ci-only-password
           POSTGRES_DB: lifeconnect_migration_test   # EMPTY throwaway DB used by the migration tests
-        ports: ["5432:5432"]
+        ports: ["127.0.0.1:5432:5432"]
         options: >-
           --health-cmd "pg_isready -U lifeconnect" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      LC_RATE_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      LC_RATE_TEST_REDIS_URL: redis://127.0.0.1:16379/0
+      LC_REDIS_TEST_SERVER: /usr/bin/redis-server
       # Enables the Postgres variants of the migration and advisory-lock tests.
-      MIGRATION_TEST_DATABASE_URL: postgresql+asyncpg://lifeconnect:ci-only-password@localhost:5432/lifeconnect_migration_test
+      MIGRATION_TEST_DATABASE_URL: postgresql+asyncpg://lifeconnect:ci-only-password@127.0.0.1:5432/lifeconnect_migration_test
+      LC_AUTH_TEST_POSTGRES_URL: postgresql+asyncpg://lifeconnect:ci-only-password@127.0.0.1:5432/lifeconnect_auth_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,15 +56,67 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: requirements-dev.txt
-      - run: pip install -r requirements-dev.txt -r requirements-redis.txt
-      - name: Settings for the test process (placeholders only)
-        run: cp .env.example .env
-      - run: python -m ruff check --select E9,F63,F7,F82 app migrations tests
-      - run: python -m pytest -q
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt -r requirements-redis.txt
+      - run: python -m pip check
+      - name: Prepare binaries for disposable recovery and restart tests
+        run: |
+          test -x /usr/lib/postgresql/16/bin/initdb
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y redis-server
+          sudo systemctl stop redis-server.service
+          test -x "$LC_REDIS_TEST_SERVER"
+      - name: Create a separate disposable authentication database
+        run: |
+          python - <<'PY'
+          import asyncio
+          import os
+
+          import asyncpg
+
+          async def create_database():
+              dsn = os.environ['MIGRATION_TEST_DATABASE_URL'].replace('postgresql+asyncpg:', 'postgresql:', 1)
+              connection = await asyncpg.connect(dsn)
+              try:
+                  await connection.execute('CREATE DATABASE lifeconnect_auth_test')
+              finally:
+                  await connection.close()
+
+          asyncio.run(create_database())
+          PY
+      - name: Backend suite, OpenAPI contract, migrations and service integration
+        run: python -m pytest -q -ra --show-capture=no
+
+  python-quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt -r requirements-redis.txt
+      - name: Fatal lint errors, including in tests
+        run: python -m ruff check --select E9,F63,F7,F82 app migrations scripts tests
+      - name: Ruff, Black and strict mypy regressions
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          reference=$(mktemp -d)
+          paths=$(git ls-tree --name-only "$BASE_SHA" -- app migrations scripts pyproject.toml)
+          mapfile -t source_paths <<< "$paths"
+          git archive "$BASE_SHA" -- "${source_paths[@]}" | tar -x -C "$reference"
+          python scripts/check_python_quality.py "$reference"
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: frontend
@@ -62,10 +132,31 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
-      - run: npm run build
+      - name: Build frontend with isolated same-origin settings
+        env:
+          VITE_API_URL: ""
+          VITE_RECAPTCHA_SITE_KEY: ""
+        run: npm run build
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install pinned browser test dependencies
+        working-directory: .
+        run: |
+          python -m pip install -r requirements-dev.txt -r requirements-browser.txt
+          python -m playwright install --with-deps chromium
+      - name: Browser smoke tests with the same-origin production build
+        working-directory: .
+        run: >-
+          python -m pytest -q -ra --show-capture=no
+          tests/browser_enrollment.py tests/browser_donor_reset.py
+          tests/browser_phase5_frontend.py tests/browser_phase5_workflows.py
 
   dependency-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,16 +167,17 @@ jobs:
       - name: Python dependencies
         run: |
           pip install pip-audit==2.10.1
-          pip-audit -r requirements.txt -r requirements-redis.txt -r requirements-dev.txt
+          pip-audit -r requirements.txt -r requirements-redis.txt -r requirements-dev.txt -r requirements-browser.txt
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
       - name: Node dependencies
         working-directory: frontend
-        run: npm audit --audit-level=high
+        run: npm audit
 
   container-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -111,6 +203,7 @@ jobs:
 
   secret-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

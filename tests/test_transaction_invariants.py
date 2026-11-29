@@ -1,7 +1,8 @@
 """Transaction invariants exercised with independent PostgreSQL connections."""
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -11,11 +12,13 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.core.request_status import BloodRequestStatus
 from app.models.base import Base
+from app.models.blood_request import BloodRequestDetails
 from app.models.donor import DonorDetail
 from app.models.otp import OtpCode
 from app.repositories.blood_request import BloodRequestRepository
 from app.repositories.donor import DonorRepository
 from app.services.otp_service import store_otp, verify_otp
+from app.tasks import scheduled_jobs
 from tests.helpers import insert_donor, insert_request
 
 
@@ -124,6 +127,31 @@ async def test_parallel_hospital_inserts_have_one_winner(sessions):
         return True
 
     assert sorted(await asyncio.gather(create("Clinic", None), create("CLINIC", ""))) == [False, True]
+
+
+async def test_expiration_respects_deadline_and_job_lock_on_postgresql(sessions, monkeypatch):
+    now = datetime(2026, 11, 27, 18, 30)
+    monkeypatch.setattr(scheduled_jobs, "utcnow", lambda: now)
+    async with sessions() as session:
+        due = await insert_request(session, 1, status="Approved")
+        future = await insert_request(session, 2, status="Pending")
+        due.due_date = now
+        future.due_date = now + timedelta(seconds=1)
+        await session.commit()
+
+    db = SimpleNamespace(session=sessions.begin)
+    async with sessions.begin() as competing_job:
+        assert await scheduled_jobs.try_job_lock(competing_job, "expire_blood_requests")
+        await scheduled_jobs.expire_blood_requests(db)
+        assert await competing_job.scalar(
+            select(BloodRequestDetails.status).where(BloodRequestDetails.id == "REQ-1")
+        ) == "Approved"
+
+    await scheduled_jobs.expire_blood_requests(db)
+    async with sessions() as session:
+        result = await session.execute(select(BloodRequestDetails.id, BloodRequestDetails.status))
+        assert dict(result.all()) == {"REQ-1": "Expired", "REQ-2": "Pending"}
+
 
 @pytest.mark.parametrize("kind", ["sqlite", "postgres"])
 def test_hospital_index_refuses_legacy_duplicates_without_data_loss(tmp_path, kind):

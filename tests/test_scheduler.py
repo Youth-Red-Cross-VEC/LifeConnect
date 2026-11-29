@@ -1,13 +1,19 @@
 """Scheduler must be opt-in per process and jobs must not double-run."""
 
 import os
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import Settings
 from app.core.scheduler import start_scheduler_if_enabled
+from app.models.blood_request import BloodRequestDetails
+from app.tasks import scheduled_jobs
 from app.tasks.scheduled_jobs import try_job_lock
+from tests.helpers import insert_request
 
 BASE = dict(
     DATABASE_URL="sqlite+aiosqlite://", SECRET_KEY="k" * 40, GOOGLE_MAPS_API_KEY="x",
@@ -49,6 +55,25 @@ async def test_scheduler_started_when_enabled():
 async def test_job_lock_is_noop_on_sqlite(test_session):
     assert await try_job_lock(test_session, "expire_blood_requests") is True
     assert await try_job_lock(test_session, "expire_blood_requests") is True
+
+
+async def test_expiration_does_not_expire_a_future_utc_deadline(test_engine, monkeypatch):
+    # Midnight in Kolkata falls within the previous UTC calendar day.
+    now = datetime(2001, 1, 1, 18, 30)
+    monkeypatch.setattr(scheduled_jobs, "utcnow", lambda: now)
+    sessions = async_sessionmaker(test_engine, expire_on_commit=False)
+    async with sessions() as session:
+        for n, seconds in enumerate((-1, 0, 1), start=1):
+            req = await insert_request(session, n, status="Pending")
+            req.due_date = now + timedelta(seconds=seconds)
+        await session.commit()
+
+    await scheduled_jobs.expire_blood_requests(SimpleNamespace(session=sessions.begin))
+    async with sessions() as session:
+        result = await session.execute(
+            select(BloodRequestDetails.id, BloodRequestDetails.status)
+        )
+        assert dict(result.all()) == {"REQ-1": "Expired", "REQ-2": "Expired", "REQ-3": "Pending"}
 
 
 @pytest.mark.asyncio

@@ -4,7 +4,7 @@ from sqlalchemy.orm import selectinload
 from app.core.request_status import BloodRequestStatus, sources_for
 from app.models.blood_request import BloodRequestDetails, ResponseDetails
 from typing import Optional, List
-from datetime import date
+from datetime import date, datetime
 from app.utils.dates import utcnow
 
 
@@ -169,8 +169,8 @@ class BloodRequestRepository:
             return current.scalar_one_or_none() == target.value
         return True
 
-    async def expire_overdue_requests(self, current_date: date) -> int:
-        """Mark overdue pending, approved and not-approved requests as expired."""
+    async def expire_overdue_requests(self, cutoff_utc: datetime) -> int:
+        """Expire eligible requests whose UTC deadline is at or before the cutoff."""
         stmt = (
             update(BloodRequestDetails)
             .where(
@@ -178,7 +178,7 @@ class BloodRequestRepository:
                     BloodRequestDetails.status.in_(
                         [s.value for s in sources_for(BloodRequestStatus.EXPIRED)]
                     ),
-                    BloodRequestDetails.due_date < current_date,
+                    BloodRequestDetails.due_date <= cutoff_utc,
                 )
             )
             .values(status=BloodRequestStatus.EXPIRED.value)
@@ -222,17 +222,20 @@ class BloodRequestRepository:
 
     # ============ Analytics ============
 
-    async def get_blood_group_stats(self) -> dict:
-        """Get request counts by blood group."""
-        query = (
-            select(
-                BloodRequestDetails.blood_group,
-                func.count().label("count"),
-            )
-            .group_by(BloodRequestDetails.blood_group)
-        )
+    async def get_status_and_blood_group_stats(self) -> tuple[dict[str, int], dict[str, int]]:
+        """Build both request breakdowns from one query and snapshot."""
+        query = select(
+            BloodRequestDetails.status,
+            BloodRequestDetails.blood_group,
+            func.count(),
+        ).group_by(BloodRequestDetails.status, BloodRequestDetails.blood_group)
         result = await self.session.execute(query)
-        return {row.blood_group: row.count for row in result.all()}
+        by_status: dict[str, int] = {}
+        by_blood_group: dict[str, int] = {}
+        for status, blood_group, count in result:
+            by_status[status] = by_status.get(status, 0) + count
+            by_blood_group[blood_group] = by_blood_group.get(blood_group, 0) + count
+        return by_status, by_blood_group
 
     async def get_status_stats(self) -> dict:
         """Get request counts by status."""

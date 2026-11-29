@@ -18,13 +18,13 @@ export const queryApi = {
   },
 
   replyToQuery: (queryId, data) =>
-    request(`/api/v1/queries/${queryId}/reply`, {
+    request(`/api/v1/queries/${encodeURIComponent(queryId)}/reply`, {
       method: "POST",
       body: data,
     }, "/admin/login"),
 
   deleteQuery: (queryId) =>
-    request(`/api/v1/queries/${queryId}`, {
+    request(`/api/v1/queries/${encodeURIComponent(queryId)}`, {
       method: "DELETE",
     }, "/admin/login"),
 };

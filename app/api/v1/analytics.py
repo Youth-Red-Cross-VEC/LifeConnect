@@ -33,18 +33,15 @@ async def get_dashboard_stats(
     request_repo = BloodRequestRepository(session)
 
     # Get request stats
-    status_stats = await request_repo.get_status_stats()
-    blood_group_stats = await request_repo.get_blood_group_stats()
+    status_stats, blood_group_stats = await request_repo.get_status_and_blood_group_stats()
 
     # Get donor counts
-    total_donors = await session.execute(
-        select(func.count()).select_from(DonorDetail)
+    donor_counts = await session.execute(
+        select(func.count(), func.count().filter(DonorDetail.active_status.is_(True))).select_from(
+            DonorDetail
+        )
     )
-    active_donors = await session.execute(
-        select(func.count())
-        .select_from(DonorDetail)
-        .where(DonorDetail.active_status == True)
-    )
+    total_donors, active_donors = donor_counts.one()
 
     # Get hospital count
     total_hospitals = await session.execute(
@@ -61,8 +58,8 @@ async def get_dashboard_stats(
             "total": sum(status_stats.values()),
         },
         "donors": {
-            "total": total_donors.scalar(),
-            "active": active_donors.scalar(),
+            "total": total_donors,
+            "active": active_donors,
         },
         "hospitals": {
             "total": total_hospitals.scalar(),

@@ -13,6 +13,8 @@ import json
 import os
 from pathlib import Path
 
+from fastapi.openapi.models import OpenAPI
+
 from app.main import app
 
 SNAPSHOT = Path(__file__).parent / "contract" / "openapi_snapshot.json"
@@ -80,3 +82,89 @@ def test_snapshot_covers_the_core_surface():
     for key in ("POST /api/v1/auth/donor/login", "POST /api/v1/auth/refresh", "POST /api/v1/auth/logout",
                 "POST /api/v1/blood-requests/", "POST /api/v1/certificates/generate"):
         assert key in ops
+
+
+def _local_refs(value):
+    if isinstance(value, dict):
+        ref = value.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/"):
+            yield ref
+        for child in value.values():
+            yield from _local_refs(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _local_refs(child)
+
+
+def test_openapi_document_has_resolvable_references_and_unique_operation_ids():
+    spec = app.openapi()
+    OpenAPI.model_validate(spec)
+    for ref in set(_local_refs(spec)):
+        target = spec
+        for token in ref[2:].split("/"):
+            token = token.replace("~1", "/").replace("~0", "~")
+            assert token in target, ref
+            target = target[token]
+
+    operation_ids = [
+        operation["operationId"]
+        for methods in spec["paths"].values()
+        for method, operation in methods.items()
+        if method in METHODS
+    ]
+    assert len(operation_ids) == len(set(operation_ids))
+
+
+def test_openapi_declares_attachment_and_pagination_response_metadata():
+    paths = app.openapi()["paths"]
+    download = paths["/api/v1/certificates/download/{filename}"]["get"]["responses"]["200"]
+    assert download["content"] == {
+        "image/png": {"schema": {"type": "string", "format": "binary"}},
+        "text/plain": {"schema": {"type": "string"}},
+    }
+    assert download["headers"]["Content-Disposition"]["schema"] == {"type": "string"}
+
+    for status in ("pending", "ongoing"):
+        page = paths[f"/api/v1/blood-requests/{status}"]["get"]["responses"]["200"]
+        assert page["headers"]["X-Total-Count"]["schema"] == {"type": "integer", "minimum": 0}
+        assert page["content"]["application/json"]["schema"]["items"] == {
+            "$ref": "#/components/schemas/BloodRequestListResponse",
+        }
+
+
+def test_openapi_describes_the_bearer_token_and_real_json_login_endpoints():
+    spec = app.openapi()
+    schemes = spec["components"]["securitySchemes"]
+    assert set(schemes) == {"HTTPBearer"}
+    bearer = schemes["HTTPBearer"]
+    assert bearer["type"] == "http"
+    assert bearer["scheme"] == "bearer"
+    assert bearer["bearerFormat"] == "JWT"
+    assert "flows" not in bearer
+
+    for role in ("donor", "admin"):
+        path = f"/api/v1/auth/{role}/login"
+        login = spec["paths"][path]["post"]
+        assert path in bearer["description"]
+        assert not login.get("security")
+        assert "application/json" in login["requestBody"]["content"]
+
+    certificate = spec["paths"]["/api/v1/certificates/download/{filename}"]["get"]
+    public_request = spec["paths"]["/api/v1/blood-requests/"]["post"]
+    assert certificate["security"] == [{"HTTPBearer": []}]
+    assert not public_request.get("security")
+
+
+async def test_protected_route_preserves_bearer_rejection_details(client):
+    url = "/api/v1/certificates/download/example_certificate.png"
+    for authorization, detail in (
+        (None, "Not authenticated"),
+        ("Basic invalid", "Not authenticated"),
+        ("Bearer", "Invalid or expired token"),
+        ("bEaReR invalid", "Invalid or expired token"),
+    ):
+        headers = {} if authorization is None else {"Authorization": authorization}
+        response = await client.get(url, headers=headers)
+        assert response.status_code == 401
+        assert response.json()["detail"] == detail
+        assert response.headers["www-authenticate"] == "Bearer"
