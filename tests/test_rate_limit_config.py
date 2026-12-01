@@ -10,20 +10,9 @@ from slowapi.middleware import SlowAPIMiddleware
 
 from app.config import Settings, get_settings
 from app.core.rate_limiter import build_limiter, limiter
-from tests.test_config_validation import GOOD_KEY
+from tests.test_config_validation import BASE, DEPLOYED, GOOD_KEY
 
-PRODUCTION = dict(
-    DATABASE_URL="sqlite+aiosqlite://",
-    GOOGLE_MAPS_API_KEY="x",
-    MAIL_SERVER="x",
-    MAIL_USERNAME="x",
-    MAIL_PASSWORD="x",
-    MAIL_FROM="a@example.com",
-    SECRET_KEY=GOOD_KEY,
-    APP_ENV="production",
-    RECAPTCHA_SECRET_KEY="r",
-    RECAPTCHA_ENFORCED=True,
-)
+PRODUCTION = {**BASE, **DEPLOYED, "SECRET_KEY": GOOD_KEY}
 
 
 def test_storage_uri_defaults_to_memory_and_is_configurable(monkeypatch):
@@ -44,10 +33,8 @@ def test_production_refuses_per_process_rate_limit_storage(bad_uri):
 
 
 def test_production_accepts_a_shared_rate_limit_store():
-    settings = Settings(
-        _env_file=None, **{**PRODUCTION, "RATE_LIMIT_STORAGE_URI": "redis://redis:6379/0"}
-    )
-    assert settings.RATE_LIMIT_STORAGE_URI == "redis://redis:6379/0"
+    settings = Settings(_env_file=None, **PRODUCTION)
+    assert settings.RATE_LIMIT_STORAGE_URI == DEPLOYED["RATE_LIMIT_STORAGE_URI"]
 
 
 @pytest.mark.asyncio
@@ -74,5 +61,6 @@ def test_invalid_account_window_fails_startup(policy):
 
 
 def test_staging_requires_shared_redis():
+    staging = {**PRODUCTION, "APP_ENV": "staging", "DEBUG": False, "ALLOWED_ORIGINS": []}
     with pytest.raises(ValidationError, match="RATE_LIMIT_STORAGE_URI"):
-        Settings(APP_ENV="staging", RATE_LIMIT_STORAGE_URI="memory://")
+        Settings(_env_file=None, **{**staging, "RATE_LIMIT_STORAGE_URI": "memory://"})

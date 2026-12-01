@@ -61,10 +61,16 @@ class EmailService:
                 for attempt in range(2):
                     try:
                         refused, _ = await aiosmtplib.send(
-                            message, recipients=recipients, hostname=self.settings.MAIL_SERVER,
-                            port=self.settings.MAIL_PORT, username=self.settings.MAIL_USERNAME,
-                            password=self.settings.MAIL_PASSWORD, start_tls=self.settings.MAIL_USE_TLS,
+                            message,
+                            recipients=recipients,
+                            hostname=self.settings.MAIL_SERVER,
+                            port=self.settings.MAIL_PORT,
+                            username=self.settings.MAIL_USERNAME,
+                            password=self.settings.MAIL_PASSWORD,
+                            start_tls=self.settings.MAIL_USE_TLS,
                             timeout=10,
+                            validate_certs=True,
+                            cert_bundle=self.settings.MAIL_CA_FILE,
                         )
                         break
                     except aiosmtplib.SMTPConnectError:
@@ -133,11 +139,14 @@ class EmailService:
             port=self.settings.MAIL_PORT,
             start_tls=self.settings.MAIL_USE_TLS,
             timeout=10,
+            validate_certs=True,
+            cert_bundle=self.settings.MAIL_CA_FILE,
         )
         try:
-            await client.connect()
-            if self.settings.MAIL_USERNAME:
-                await client.login(self.settings.MAIL_USERNAME, self.settings.MAIL_PASSWORD)
+            async with asyncio.timeout(25):
+                await client.connect()
+                if self.settings.MAIL_USERNAME:
+                    await client.login(self.settings.MAIL_USERNAME, self.settings.MAIL_PASSWORD)
         except asyncio.CancelledError:
             client.close()
             raise
@@ -176,7 +185,8 @@ class EmailService:
                     logger.error("Batch email delivery failed type=%s", type(exc).__name__)
         finally:
             try:
-                await client.quit()
+                async with asyncio.timeout(10):
+                    await client.quit()
             except (aiosmtplib.SMTPException, OSError):
                 client.close()
 
@@ -413,4 +423,3 @@ def get_email_service() -> EmailService:
         settings = get_settings()
         _email_service = EmailService(settings)
     return _email_service
-

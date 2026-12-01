@@ -11,6 +11,15 @@ BASE = dict(
     DATABASE_URL="sqlite+aiosqlite://", GOOGLE_MAPS_API_KEY="x", MAIL_SERVER="x", MAIL_USERNAME="x",
     MAIL_PASSWORD="smtp-password-that-must-not-leak", MAIL_FROM="a@example.com",
 )
+DEPLOYED = dict(
+    APP_ENV="production",
+    LIFECONNECT_DOMAIN="portal.example.test",
+    DATABASE_URL="postgresql+asyncpg://fixture:synthetic-db-3Jx5w9F4sB@postgres:5432/lifeconnect",
+    RATE_LIMIT_STORAGE_URI="redis://:synthetic-redis-6Zp2e4M8K@redis:6379/0",
+    GOOGLE_MAPS_API_KEY="synthetic-maps",
+    RECAPTCHA_SECRET_KEY="synthetic-recaptcha",
+    RECAPTCHA_ENFORCED=True,
+)
 
 
 def build(**overrides) -> Settings:
@@ -56,18 +65,14 @@ def test_the_error_tells_you_how_to_fix_it():
 
 
 def test_production_requires_recaptcha_secret_and_enforcement():
+    prod = {key: val for key, val in DEPLOYED.items() if not key.startswith("RECAPTCHA_")}
     with pytest.raises(ValidationError, match="RECAPTCHA_SECRET_KEY"):
-        build(APP_ENV="production", RECAPTCHA_ENFORCED=True)
+        build(**prod, RECAPTCHA_ENFORCED=True)
     with pytest.raises(ValidationError, match="RECAPTCHA_ENFORCED"):
-        build(APP_ENV="production", RECAPTCHA_SECRET_KEY="r", RECAPTCHA_ENFORCED=False)
+        build(**prod, RECAPTCHA_SECRET_KEY="r", RECAPTCHA_ENFORCED=False)
     with pytest.raises(ValidationError, match="RECAPTCHA_ENFORCED"):
-        build(APP_ENV="production", RECAPTCHA_SECRET_KEY="r")  # the default (false) is not enough
-    ok = build(
-        APP_ENV="Production",
-        RECAPTCHA_SECRET_KEY="r",
-        RECAPTCHA_ENFORCED=True,
-        RATE_LIMIT_STORAGE_URI="redis://localhost:6379/0",
-    )
+        build(**prod, RECAPTCHA_SECRET_KEY="r")  # the default (false) is not enough
+    ok = build(**{**DEPLOYED, "APP_ENV": "Production"})
     assert ok.RECAPTCHA_ENFORCED is True
 
 
@@ -93,13 +98,8 @@ def test_the_shipped_env_example_fails_loudly_instead_of_running_with_a_placehol
 
 def test_docs_follow_the_environment_unless_set_explicitly():
     assert build(APP_ENV="development").docs_enabled is True
-    prod = dict(
-        RECAPTCHA_SECRET_KEY="r",
-        RECAPTCHA_ENFORCED=True,
-        RATE_LIMIT_STORAGE_URI="redis://localhost:6379/0",
-    )
-    assert build(APP_ENV="production", **prod).docs_enabled is False
-    assert build(APP_ENV="production", ENABLE_DOCS=True, **prod).docs_enabled is True
+    assert build(**DEPLOYED).docs_enabled is False
+    assert build(ENABLE_DOCS=True, **DEPLOYED).docs_enabled is True
     assert build(APP_ENV="development", ENABLE_DOCS=False).docs_enabled is False
 
 
@@ -110,3 +110,36 @@ def test_docs_follow_the_environment_unless_set_explicitly():
 def test_recovery_configuration_enforces_short_lived_bounded_codes(name, value):
     with pytest.raises(ValidationError):
         build(**{name: value})
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+@pytest.mark.parametrize(("name", "value"), [
+    ("LIFECONNECT_DOMAIN", None),
+    ("LIFECONNECT_DOMAIN", "https://portal.example.test"),
+    ("DATABASE_URL", "sqlite+aiosqlite://"),
+    ("DATABASE_URL", "postgresql://fixture:CHANGE_ME_long_database_password@postgres/lifeconnect"),
+    ("DATABASE_URL", "postgresql://fixture:synthetic-db-3Jx5w9F4sB@postgres:99999/lifeconnect"),
+    ("RATE_LIMIT_STORAGE_URI", "redis://redis:6379/0"),
+    ("RATE_LIMIT_STORAGE_URI", "redis://:synthetic-redis-6Zp2e4M8K@redis:bad/0"),
+    ("RATE_LIMIT_STORAGE_URI", "rediss://:synthetic-redis-6Zp2e4M8K@redis/0?ssl_cert_reqs=none"),
+    ("GOOGLE_MAPS_BASE_URL", "https://maps.invalid"),
+    ("GOOGLE_MAPS_API_KEY", "your-google-maps-api-key"),
+    ("MAIL_SERVER", ""),
+    ("MAIL_USERNAME", "CHANGE_ME"),
+    ("MAIL_FROM", "invalid-address"),
+    ("SECRET_KEY", "a" * 48),
+])
+def test_deployed_settings_reject_insecure_or_incomplete_values(environment, name, value):
+    with pytest.raises(ValidationError, match=name) as caught:
+        build(**{**DEPLOYED, "APP_ENV": environment, name: value})
+    assert "synthetic-db-3Jx5w9F4sB" not in str(caught.value)
+    assert "synthetic-redis-6Zp2e4M8K" not in str(caught.value)
+
+
+def test_staging_accepts_authenticated_tls_redis_and_encoded_postgres_password():
+    settings = build(**{**DEPLOYED, "APP_ENV": "staging",
+                        "DATABASE_URL": "postgres://fixture:synthetic-db-3Jx%40w9F4sB@postgres/lifeconnect",
+                        "RATE_LIMIT_STORAGE_URI": "rediss://:synthetic-redis-6Zp2e4M8K@redis/0"})
+    assert settings.APP_ENV == "staging"
+    assert settings.ALLOWED_ORIGINS == []
+    assert not settings.docs_enabled

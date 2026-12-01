@@ -12,8 +12,8 @@ from httpx import ASGITransport, AsyncClient
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.api.auth.router import _set_refresh_cookie
-from app.main import app
-from tests.test_config_validation import build
+from app.main import app, create_app
+from tests.test_config_validation import DEPLOYED, build
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGIN = "/api/v1/auth/donor/login"
@@ -61,7 +61,7 @@ def test_only_the_pinned_nginx_container_is_a_trusted_proxy():
 
 def test_uvicorn_runs_with_proxy_headers_enabled():
     compose = _load("docker-compose.yml")
-    assert "--proxy-headers" in compose["services"]["api"]["command"]
+    assert "--proxy-headers" in compose["services"]["api"]["command"][-1].split()
     assert "--proxy-headers" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
 
 
@@ -71,6 +71,19 @@ def test_nginx_replaces_spoofable_forwarding_headers_with_connection_values():
     assert "$proxy_add_x_forwarded_for" not in conf
     assert "proxy_set_header Forwarded \"\";" in conf
     assert "proxy_set_header X-Forwarded-Proto $scheme;" in conf
+
+
+def test_nginx_api_body_limit_matches_the_application_limit():
+    from app.core.api_limits import MAX_BODY_BYTES
+
+    site = (ROOT / "frontend" / "nginx-site.conf").read_text(encoding="utf-8")
+    proxy = site.split("location ^~ /api/ {", 1)[1].split("}", 1)[0]
+    for directive in ("client_max_body_size", "client_body_buffer_size"):
+        size = re.search(rf"{directive} (\d+)k;", proxy)
+        assert size and int(size[1]) * 1024 == MAX_BODY_BYTES
+    assert "proxy_max_temp_file_size 0;" in proxy
+    assert 'proxy_set_header Accept-Encoding "";' in proxy and "gzip off;" in proxy
+    assert 'add_header Cache-Control "no-store, no-cache, must-revalidate" always;' in proxy
 
 
 async def _attempts(wrapped_app, peer: str, forwarded_for: list[str]) -> list[int]:
@@ -195,23 +208,117 @@ class ComposeLoader(yaml.SafeLoader):
     pass
 
 
-ComposeLoader.add_constructor("!override", lambda loader, node: loader.construct_sequence(node))
+def _compose_override(loader, node):
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return loader.construct_sequence(node)
+
+
+ComposeLoader.add_constructor("!override", _compose_override)
+ComposeLoader.add_constructor("!reset", lambda loader, node: None)
 
 
 def test_production_overlay_exposes_only_the_tls_edge_and_keeps_state_private():
     overlay = yaml.load((ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
     services = overlay["services"]
     assert _published(services["frontend"]) == ["80:80", "443:443"]
-    for name in ("api", "scheduler", "postgres", "redis"):
+    for name in ("api", "scheduler", "migrate", "postgres", "redis"):
         assert not _published(services[name])
     assert services["postgres"]["networks"] == services["redis"]["networks"] == ["data"]
+    assert services["scheduler"]["networks"] == ["data"]
     assert overlay["networks"]["data"]["internal"] is True
     assert _env(services["api"])["APP_ENV"] == "production"
-    assert _env(services["api"])["RATE_LIMIT_STORAGE_URI"] == "redis://:${REDIS_PASSWORD:?set a random URL-safe Redis password}@redis:6379/0"
+    redis = services["redis"]
+    assert redis["secrets"] == ["lifeconnect_redis_password"]
+    assert redis["command"] == ["sh", "/etc/lifeconnect/redis-start.sh"]
+    assert "environment" not in redis
+    assert "/run/secrets/lifeconnect_redis_password" in redis["healthcheck"]["test"][1]
     assert services["frontend"]["volumes"][0]["read_only"] is True
     assert services["frontend"]["build"]["args"]["VITE_RECAPTCHA_SITE_KEY"].startswith(
         "${VITE_RECAPTCHA_SITE_KEY:?"
     )
+
+
+def test_production_migrations_have_separate_credentials_and_runtime_checks_revision():
+    overlay = yaml.load((ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
+    services = overlay["services"]
+    for name in ("api", "scheduler"):
+        service = services[name]
+        assert service["env_file"][0].startswith("${LIFECONNECT_APP_ENV_FILE:?")
+        assert "DATABASE_URL" not in service["environment"]
+    migration = services["migrate"]
+    assert migration["env_file"][0].startswith("${LIFECONNECT_MIGRATION_ENV_FILE:?")
+    assert migration["command"] == ["python", "-m", "alembic", "upgrade", "head"]
+    assert migration["profiles"] == ["migration"] and migration["networks"] == ["data"]
+    assert "alembic current --check-heads && exec" in services["api"]["command"][-1]
+
+
+def test_production_retains_bounded_service_logs_and_disables_postgres_request_diagnostics():
+    overlay = yaml.load((ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
+    services = overlay["services"]
+    for service in services.values():
+        assert service["logging"] == {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}}
+    command = services["postgres"]["command"]
+    assert "log_min_messages=fatal" in command and "log_min_error_statement=panic" in command
+    assert "log_error_verbosity=terse" in command
+
+
+def test_release_overlay_selects_prebuilt_images_and_resets_builds():
+    overlay = yaml.load((ROOT / "docker-compose.release.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
+    services = overlay["services"]
+    artifact_variables = {
+        "api": "LIFECONNECT_API_RELEASE_IMAGE",
+        "scheduler": "LIFECONNECT_API_RELEASE_IMAGE",
+        "migrate": "LIFECONNECT_API_RELEASE_IMAGE",
+        "frontend": "LIFECONNECT_FRONTEND_RELEASE_IMAGE",
+        "postgres": "LIFECONNECT_POSTGRES_IMAGE",
+        "redis": "LIFECONNECT_REDIS_IMAGE",
+    }
+    assert set(services) == set(artifact_variables)
+    for name, variable in artifact_variables.items():
+        assert services[name]["image"].startswith("${" + variable + ":?")
+    for name in ("api", "scheduler", "migrate", "frontend"):
+        assert services[name]["build"] is None
+
+
+def test_staging_overlay_isolates_storage_and_keeps_mail_on_an_internal_network():
+    staging = yaml.load((ROOT / "docker-compose.staging.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
+    services = staging["services"]
+    assert staging["name"] == "lifeconnect-staging"
+    for name in ("postgres", "api", "scheduler", "frontend"):
+        assert "container_name" in services[name] and services[name]["container_name"] is None
+    assert {volume["name"] for volume in staging["volumes"].values()} == {
+        "lifeconnect-staging-postgres-data", "lifeconnect-staging-redis-data", "lifeconnect-staging-certificates",
+    }
+    assert _published(services["frontend"]) == ["127.0.0.1:${LIFECONNECT_STAGING_HTTPS_PORT:-8443}:443"]
+    assert services["frontend"]["networks"]["default"]["ipv4_address"] == services["api"]["environment"]["FORWARDED_ALLOW_IPS"]
+    for name in ("api", "scheduler"):
+        env = services[name]["environment"]
+        assert env["APP_ENV"] == "staging"
+        assert env["DATABASE_URL"].endswith("@postgres:5432/lifeconnect_staging")
+        assert env["RATE_LIMIT_STORAGE_URI"].endswith("@redis:6379/0")
+        assert env["MAIL_SERVER"] == "mailpit" and env["MAIL_USE_TLS"] == "true"
+    assert services["migrate"]["environment"]["LIFECONNECT_STAGING_MIGRATION"] == "true"
+    sink = services["mailpit"]
+    assert sink["networks"] == ["mail"] and staging["networks"]["mail"]["internal"] is True
+    assert not _published(sink)
+    assert sink["environment"]["MP_SMTP_REQUIRE_STARTTLS"] == "true"
+    assert sink["environment"]["MP_SMTP_ALLOWED_RECIPIENTS"] == r"(?i)@example\.com$"
+    assert all("RELAY" not in key and "FORWARD" not in key for key in sink["environment"])
+
+
+def test_production_python_services_have_one_private_persistent_write_mount():
+    overlay = yaml.load((ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
+    services = overlay["services"]
+    for name in ("api", "scheduler"):
+        service = services[name]
+        assert service["read_only"] is service["init"] is True
+        assert service["cap_drop"] == ["ALL"]
+        assert service["security_opt"] == ["no-new-privileges:true"]
+        assert service["volumes"] == ["generated_certificates:/code/app/static/images/certificates"]
+    assert services["scheduler"]["depends_on"]["api"]["condition"] == "service_healthy"
+    assert services["scheduler"]["environment"]["RUN_SCHEDULER"] == "true"
+    assert "&& exec python -m uvicorn" in _load("docker-compose.yml")["services"]["api"]["command"][-1]
 
 
 def test_production_tls_template_pins_protocols_certificate_and_redirect_host():
@@ -223,7 +330,7 @@ def test_production_tls_template_pins_protocols_certificate_and_redirect_host():
     assert "ssl_certificate_key /etc/nginx/tls/privkey.pem;" in conf
 
 
-@pytest.mark.parametrize("environment,secure", [("production", True), ("development", False)])
+@pytest.mark.parametrize("environment,secure", [("production", True), ("staging", True), ("development", False)])
 def test_refresh_cookie_matches_transport_and_is_http_only(monkeypatch, environment, secure):
     monkeypatch.setattr(import_module("app.api.auth.router"), "get_settings", lambda: SimpleNamespace(
         APP_ENV=environment, REFRESH_TOKEN_EXPIRE_DAYS=7,
@@ -238,8 +345,7 @@ def test_refresh_cookie_matches_transport_and_is_http_only(monkeypatch, environm
     assert ("secure" in attributes) is secure
 
 
-PROD = dict(APP_ENV="production", RECAPTCHA_SECRET_KEY="r", RECAPTCHA_ENFORCED=True,
-            RATE_LIMIT_STORAGE_URI="redis://redis:6379/0")
+PROD = DEPLOYED
 
 
 def test_production_defaults_to_same_origin_and_accepts_explicit_https_origins():
@@ -260,3 +366,14 @@ def test_production_rejects_overbroad_or_invalid_cors(origin):
 def test_production_rejects_debug():
     with pytest.raises(ValueError, match="DEBUG must be false"):
         build(**PROD, DEBUG=True)
+
+
+async def test_production_api_rejects_untrusted_hosts_and_accepts_deployment_host(monkeypatch):
+    settings = build(**PROD)
+    monkeypatch.setattr(import_module("app.main"), "get_settings", lambda: settings)
+    deployed = create_app()
+    async with AsyncClient(transport=ASGITransport(app=deployed), base_url="https://portal.example.test") as client:
+        assert (await client.get("/api/v1/")).status_code == 200
+        rejected = await client.get("/api/v1/", headers={"Host": "untrusted.example.test"})
+        assert rejected.status_code == 400
+        assert rejected.headers["x-content-type-options"] == "nosniff"

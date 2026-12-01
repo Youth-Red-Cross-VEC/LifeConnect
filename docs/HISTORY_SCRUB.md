@@ -2,6 +2,8 @@
 
 Historical Git objects include a database dump containing personal information, identity numbers and password hashes, and older SQL seed revisions contained account details. Removing a file from the current tree does not remove historical objects, forks, pull request refs, caches or copies. Do not reproduce real values in tickets, documentation, commands, logs or screenshots. Restrict access to incident evidence and involve the college data owner and security lead promptly. Assess notification obligations with qualified counsel; do not assume compliance.
 
+**Release status.** The incident remains open and blocks production release. Automated secret-pattern scans provide separate evidence about the scanners' rules. Closure requires the authorized incident owners to verify containment, determine notification and credential actions, and account for historical refs and external copies. [Remediation backlog](../FINAL_REMEDIATION_BACKLOG.md)
+
 ## Containment and credential response (owner authorization required)
 
 1. Inventory affected environments, accounts, providers, users, data categories and exposure dates using restricted evidence. Treat all exposed hashes as compromised; reset affected passwords through a verified channel. Do not email passwords or hashes.

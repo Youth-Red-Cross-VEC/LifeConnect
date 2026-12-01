@@ -15,7 +15,7 @@
 services:
   # PostgreSQL Database
   postgres:
-    image: postgres:16-alpine
+    image: ${LIFECONNECT_POSTGRES_IMAGE:-postgres:16-alpine}
     container_name: lifeconnect-db
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-lifeconnect}
@@ -24,19 +24,23 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lifeconnect}"]
+      # The image's bootstrap server listens only on a Unix socket. Wait for the final TCP server.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
       retries: 5
+      start_period: 30s
 
   # FastAPI Backend
   api:
-    build:
+    build: &backend_build
       context: .
       dockerfile: Dockerfile
+      args:
+        PYTHON_IMAGE: ${LIFECONNECT_PYTHON_IMAGE:-python:3.11-alpine}
     container_name: lifeconnect-api
     env_file:
-      - .env
+      - ${LIFECONNECT_ENV_FILE:-.env}
     environment:
       # Override DATABASE_URL to use Docker network hostname
       - DATABASE_URL=postgresql://${POSTGRES_USER:-lifeconnect}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}@postgres:5432/${POSTGRES_DB:-lifeconnect}
@@ -51,16 +55,14 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: sh -c "python -m alembic upgrade head && python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log"
+    command: ["sh", "-ec", "python -m alembic upgrade head && exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log --timeout-graceful-shutdown 30"]
 
   # Dedicated scheduler: run exactly ONE of these (expiry, donor reactivation, age increments)
   scheduler:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    build: *backend_build
     container_name: lifeconnect-scheduler
     env_file:
-      - .env
+      - ${LIFECONNECT_ENV_FILE:-.env}
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-lifeconnect}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}@postgres:5432/${POSTGRES_DB:-lifeconnect}
       - SCHEDULER_ENABLED=true
@@ -80,6 +82,8 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
+        NODE_IMAGE: ${LIFECONNECT_NODE_IMAGE:-node:24-alpine}
+        NGINX_IMAGE: ${LIFECONNECT_NGINX_IMAGE:-nginx:stable-alpine}
         # In Docker, the browser hits the nginx proxy which forwards /api/* to the api service.
         # So VITE_API_URL should be empty string (same origin) — nginx handles the proxy.
         VITE_API_URL: ""

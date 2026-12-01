@@ -6,14 +6,13 @@ web workers keep SCHEDULER_ENABLED=false.
 """
 
 import asyncio
-import logging
+import os
+import signal
 
 from app.config import get_settings
 from app.core.database import init_db
 from app.core.logging import setup_logging
 from app.core.scheduler import start_scheduler_if_enabled
-
-logger = logging.getLogger(__name__)
 
 
 async def main() -> None:
@@ -26,15 +25,26 @@ async def main() -> None:
         pool_timeout=settings.DATABASE_POOL_TIMEOUT,
         pool_recycle=settings.DATABASE_POOL_RECYCLE,
     )
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
     try:
-        scheduler = start_scheduler_if_enabled(settings, database)
-        if scheduler is None:
-            logger.error("Scheduler is disabled")
-            return
+        if os.name == "posix":
+            loop.add_signal_handler(signal.SIGTERM, stop.set)
         try:
-            await asyncio.Event().wait()
+            if settings.APP_ENV in {"staging", "production"}:
+                await database.verify_runtime_role()
+            scheduler = start_scheduler_if_enabled(settings, database)
+            if scheduler is None:
+                raise SystemExit("Dedicated scheduler requires SCHEDULER_ENABLED and RUN_SCHEDULER")
+            try:
+                await stop.wait()
+            finally:
+                scheduler.shutdown()
+                # APScheduler dispatches its shutdown callback onto the loop.
+                await asyncio.sleep(0)
         finally:
-            scheduler.shutdown()
+            if os.name == "posix":
+                loop.remove_signal_handler(signal.SIGTERM)
     finally:
         await database.close()
 

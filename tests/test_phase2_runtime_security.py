@@ -42,9 +42,8 @@ async def test_private_failure_is_correlatable_over_https(caplog):
 ])
 def test_unsafe_production_settings_fail_before_serving(field, value):
     from pydantic import ValidationError
-    from tests.test_config_validation import build
-    settings = dict(APP_ENV="production", RECAPTCHA_SECRET_KEY="test-key", RECAPTCHA_ENFORCED=True,
-                    RATE_LIMIT_STORAGE_URI="redis://localhost:6379/0")
+    from tests.test_config_validation import DEPLOYED, build
+    settings = DEPLOYED.copy()
     settings[field] = value
     with pytest.raises(ValidationError):
         build(**settings)

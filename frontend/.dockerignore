@@ -26,6 +26,8 @@ coverage
 **/*.bak.*
 **/*.backup
 **/*.backup.*
+**/*.lc-recovery.gpg
+**/*.lc-recovery.gpg.*
 **/*.pem
 **/*.key
 **/*.p12

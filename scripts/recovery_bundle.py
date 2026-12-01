@@ -11,6 +11,9 @@ import subprocess
 from uuid import uuid4
 
 REVISION_PATTERN = r"[A-Za-z0-9_-]{1,32}"
+CERTIFICATE_PATTERN = (
+    r"[A-Za-z0-9_-]{1,120}_[0-9]{8}_[0-9]{6}(?:_[0-9a-f]{8})?_certificate\.(png|txt)"
+)
 
 
 class RecoveryError(Exception):
@@ -47,7 +50,7 @@ def certificates(source, destination=None):
         info = private_file(entry)
         if entry.name == ".gitkeep" or re.fullmatch(r"\.lc-cert-[A-Za-z0-9_-]+\.tmp", entry.name):
             continue
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}_[0-9]{8}_[0-9]{6}(?:_[0-9a-f]{8})?_certificate\.(png|txt)", entry.name):
+        if not re.fullmatch(CERTIFICATE_PATTERN, entry.name):
             raise RecoveryError("Unrecognized certificate volume entry. Review before continuing.")
         if destination is not None:
             target = destination / entry.name
@@ -112,10 +115,9 @@ def backup(args):
     print("Paired backup created. Verify a restore before accepting the recovery point.")
 
 
-def restore(args):
-    disjoint(args.bundle, args.output)
-    directory(args.bundle)
-    manifest = args.bundle / "manifest.json"
+def verify_bundle(bundle, manifest_name="manifest.json"):
+    directory(bundle)
+    manifest = bundle / manifest_name
     if private_file(manifest).st_size > 4096:
         raise RecoveryError("Invalid recovery manifest.")
     try:
@@ -138,12 +140,18 @@ def restore(args):
         or any(value is not None and not isinstance(value, str) for value in defaults)
     ):
         raise RecoveryError("Invalid recovery manifest.")
-    dump = args.bundle / "database.dump"
+    dump = bundle / "database.dump"
     private_file(dump)
     if digest(dump) != metadata.get("database_sha256") or certificates(
-        args.bundle / "certificates"
+        bundle / "certificates"
     ) != metadata.get("certificates"):
         raise RecoveryError("Bundle verification failed.")
+    return metadata
+
+
+def restore(args):
+    disjoint(args.bundle, args.output)
+    metadata = verify_bundle(args.bundle)
     args.output.mkdir(mode=0o700)
     if certificates(args.bundle / "certificates", args.output / "certificates") != metadata["certificates"]:
         raise RecoveryError("Restored certificate verification failed.")
@@ -151,11 +159,20 @@ def restore(args):
     # Fail on any collision. The caller cannot select an existing database as restore target.
     pg("createdb", "--maintenance-db=postgres", "--template=template0", name)
     print(f"Created isolated recovery database {name}", flush=True)
-    if database_defaults(name) != defaults:
+    if database_defaults(name) != metadata["database_defaults"]:
         raise RecoveryError("New recovery database has incompatible locale defaults.")
-    pg("pg_restore", "--single-transaction", "--exit-on-error", "--no-owner", "--no-acl",
-       "--no-tablespaces", "-d", name, str(dump))
-    if revision(name) != expected_revision:
+    pg(
+        "pg_restore",
+        "--single-transaction",
+        "--exit-on-error",
+        "--no-owner",
+        "--no-acl",
+        "--no-tablespaces",
+        "-d",
+        name,
+        str(args.bundle / "database.dump"),
+    )
+    if revision(name) != metadata["revision"]:
         raise RecoveryError("Restored schema revision mismatch.")
     print("Paired restore verified. Keep application traffic and scheduled jobs disabled.")
 

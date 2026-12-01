@@ -1,56 +1,122 @@
 # Use together with docker-compose.yml (Compose 2.24.4 or newer).
+x-bounded-logs: &bounded-logs
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-python-runtime: &python-runtime
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  stop_grace_period: 45s
+  restart: unless-stopped
+  logging: *bounded-logs
+
+x-deployed-app-env: &deployed-app-env
+  APP_ENV: production
+  LIFECONNECT_DOMAIN: ${LIFECONNECT_DOMAIN:?set the production DNS hostname}
+  DEBUG: "false"
+  ENABLE_DOCS: "false"
+  RECAPTCHA_ENFORCED: "true"
+  ALLOWED_ORIGINS: ${PRODUCTION_ALLOWED_ORIGINS:-[]}
+
 services:
   postgres:
+    # Request errors can include submitted values. Keep startup/fatal diagnostics and monitor SQL counters.
+    command: ["postgres", "-c", "log_min_messages=fatal", "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse"]
+    logging: *bounded-logs
     networks: [data]
+    ports: !override []
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 60s
     restart: unless-stopped
 
   redis:
-    image: redis:7.4-alpine
-    environment:
-      REDISCLI_AUTH: ${REDIS_PASSWORD:?set a random URL-safe Redis password}
-    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?set a random URL-safe Redis password}"]
+    logging: *bounded-logs
+    image: ${LIFECONNECT_REDIS_IMAGE:-redis:7.4-alpine}
+    command: ["sh", "/etc/lifeconnect/redis-start.sh"]
+    secrets: [lifeconnect_redis_password]
+    tmpfs:
+      - /run/lifeconnect-redis:rw,nosuid,nodev,noexec,size=1m,mode=0700
     volumes:
       - redis_data:/data
+      - type: bind
+        source: ./scripts/redis-start.sh
+        target: /etc/lifeconnect/redis-start.sh
+        read_only: true
+        bind:
+          create_host_path: false
     networks: [data]
     healthcheck:
-      test: ["CMD", "redis-cli", "-e", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/lifeconnect_redis_password) redis-cli -h 127.0.0.1 -e ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 30s
     restart: unless-stopped
 
   api:
-    environment: &production
-      APP_ENV: production
-      DEBUG: "false"
-      ENABLE_DOCS: "false"
-      RECAPTCHA_ENFORCED: "true"
-      RECAPTCHA_SECRET_KEY: ${RECAPTCHA_SECRET_KEY:?set the production reCAPTCHA secret}
-      RATE_LIMIT_STORAGE_URI: redis://:${REDIS_PASSWORD:?set a random URL-safe Redis password}@redis:6379/0
-      ALLOWED_ORIGINS: ${PRODUCTION_ALLOWED_ORIGINS:-[]}
+    <<: *python-runtime
+    env_file: !override
+      - ${LIFECONNECT_APP_ENV_FILE:?select a dedicated application runtime env file}
+    environment: !override
+      <<: *deployed-app-env
+      SCHEDULER_ENABLED: "false"
+      FORWARDED_ALLOW_IPS: 172.28.0.10
+    command: ["sh", "-ec", "python -m alembic current --check-heads && exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log --timeout-graceful-shutdown 30"]
     networks: [default, data]
+    ports: !override []
     volumes: !override
       - generated_certificates:/code/app/static/images/certificates
     depends_on:
       redis:
         condition: service_healthy
-    restart: unless-stopped
 
   scheduler:
-    environment: *production
-    networks: [default, data]
+    <<: *python-runtime
+    env_file: !override
+      - ${LIFECONNECT_APP_ENV_FILE:?select a dedicated application runtime env file}
+    environment: !override
+      <<: *deployed-app-env
+      SCHEDULER_ENABLED: "true"
+      RUN_SCHEDULER: "true"
+    networks: [data]
     volumes:
       - generated_certificates:/code/app/static/images/certificates
     depends_on:
       api:
         condition: service_healthy
-      redis:
+
+  migrate:
+    <<: *python-runtime
+    profiles: [migration]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PYTHON_IMAGE: ${LIFECONNECT_PYTHON_IMAGE:-python:3.11-alpine}
+    env_file:
+      - ${LIFECONNECT_MIGRATION_ENV_FILE:?select a database-only migration env file}
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    healthcheck:
+      disable: true
+    networks: [data]
+    depends_on:
+      postgres:
         condition: service_healthy
+    restart: "no"
 
   frontend:
+    logging: *bounded-logs
     build:
       args:
         VITE_RECAPTCHA_SITE_KEY: ${VITE_RECAPTCHA_SITE_KEY:?set the production reCAPTCHA site key}
+        LIFECONNECT_REQUIRE_RECAPTCHA: "true"
     environment:
       LIFECONNECT_DOMAIN: ${LIFECONNECT_DOMAIN:?set the production DNS hostname}
       NGINX_ENVSUBST_TEMPLATE_DIR: /etc/nginx/lifeconnect-templates
@@ -68,6 +134,9 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    security_opt: [no-new-privileges:true]
+    stop_signal: SIGQUIT
+    stop_grace_period: 45s
     restart: unless-stopped
 
 networks:
@@ -77,3 +146,7 @@ networks:
 volumes:
   redis_data:
   generated_certificates:
+
+secrets:
+  lifeconnect_redis_password:
+    file: ${LIFECONNECT_REDIS_PASSWORD_FILE:?set the absolute path to the Redis password file}

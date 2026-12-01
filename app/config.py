@@ -2,11 +2,14 @@ import re
 
 from limits import parse_many
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
 from typing import Literal, Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
+from email_validator import EmailNotValidError, validate_email
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 MIN_SECRET_KEY_LENGTH = 32
 # Anything that looks like the value shipped in .env.example or a doc, never a generated key.
@@ -14,33 +17,92 @@ _PLACEHOLDER_SECRET = re.compile(
     r"your[-_ ]?secret|change[-_ ]?me|replace[-_ ]?me|placeholder|secret[-_ ]?key[-_ ]?here|example", re.I
 )
 _GENERATE_HINT = 'python -c "import secrets; print(secrets.token_urlsafe(48))"'
+_DNS_NAME = re.compile(
+    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII
+)
+_MAPS_ENDPOINT = "https://maps.googleapis.com/maps/api/distancematrix/json"
+
+
+def _configured(value: str | None) -> bool:
+    return bool(
+        value
+        and value.strip()
+        and not _PLACEHOLDER_SECRET.search(value)
+        and not value.lower().startswith(("your-", "your_"))
+    )
+
+
+def _generated_password(value: str | None) -> bool:
+    return bool(value and _configured(value) and len(value.strip()) >= 20 and len(set(value)) >= 8)
 
 
 def _require_shared_rate_limit_store(uri: str) -> None:
     """memory:// keeps one counter per process, so with N workers/replicas the effective
     limit is N times the configured one. Refuse it in production/staging instead of
     silently weakening brute-force protection."""
-    if not uri.strip().lower().startswith(("redis://", "rediss://", "redis+unix://")):
+    if not uri.startswith(("redis://", "rediss://", "redis+unix://")):
         raise ValueError(
-            "RATE_LIMIT_STORAGE_URI must be a shared store (e.g. redis://redis:6379/0) when "
+            "RATE_LIMIT_STORAGE_URI must be an authenticated shared Redis store when "
             "APP_ENV=production or staging: memory:// counts per process, so the effective "
             "limit is multiplied by the number of web workers/replicas. Install the optional "
             "client with: pip install -r requirements-redis.txt"
         )
+    try:
+        url = urlsplit(uri)
+        if url.scheme == "redis+unix":
+            endpoint = bool(
+                url.path.startswith("/")
+                and len(url.path) > 1
+                and not url.hostname
+                and url.port is None
+            )
+        else:
+            endpoint = (
+                bool(url.hostname)
+                and url.port != 0
+                and re.fullmatch(r"(?:/[0-9]*)?", url.path) is not None
+            )
+        valid = (
+            endpoint
+            and not any(char.isspace() for char in uri)
+            and "?" not in uri
+            and "#" not in uri
+            and _generated_password(unquote(url.password or ""))
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(
+            "RATE_LIMIT_STORAGE_URI requires a Redis endpoint and a generated password of at least "
+            "20 characters, without query overrides"
+        )
 
 
-class Settings(BaseSettings):
+class DatabaseURLSettings(BaseSettings):
+    """Shared database URL input for the application and database-only migration jobs."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    DATABASE_URL: str
+
+
+class Settings(DatabaseURLSettings):
     """
     Application settings loaded from environment variables.
     Uses Pydantic for validation and type safety.
     """
 
     # Database Configuration
-    DATABASE_URL: str
-    DATABASE_POOL_SIZE: int = 20
-    DATABASE_MAX_OVERFLOW: int = 10
-    DATABASE_POOL_TIMEOUT: int = 30
-    DATABASE_POOL_RECYCLE: int = 1800
+    DATABASE_POOL_SIZE: int = Field(default=20, gt=0)
+    DATABASE_MAX_OVERFLOW: int = Field(default=10, ge=0)
+    DATABASE_POOL_TIMEOUT: int = Field(default=30, gt=0)
+    DATABASE_POOL_RECYCLE: int = Field(default=1800, gt=0)
 
     # Security - JWT Configuration (Partner will implement auth using these)
     SECRET_KEY: str
@@ -50,24 +112,26 @@ class Settings(BaseSettings):
 
     # External APIs
     GOOGLE_MAPS_API_KEY: str
-    GOOGLE_MAPS_BASE_URL: str = "https://maps.googleapis.com/maps/api/distancematrix/json"
+    GOOGLE_MAPS_BASE_URL: str = _MAPS_ENDPOINT
     RECAPTCHA_SECRET_KEY: Optional[str] = None  # Add when reCAPTCHA API keys are available
     # When true, login endpoints reject requests without a valid reCAPTCHA token. Set true in production.
     RECAPTCHA_ENFORCED: bool = False
 
     # Email Configuration
     MAIL_SERVER: str
-    MAIL_PORT: int = 587
+    MAIL_PORT: int = Field(default=587, ge=1, le=65535)
     MAIL_USERNAME: str
     MAIL_PASSWORD: str
     MAIL_FROM: str
     MAIL_USE_TLS: bool = True
+    MAIL_CA_FILE: str | None = None
 
     # Application Settings
     APP_NAME: str = "LifeConnect API"
     APP_VERSION: str = "1.0.0"
     APP_ENV: str = "development"
     DEBUG: bool = False
+    LIFECONNECT_DOMAIN: str | None = None
 
     # CORS Settings
     ALLOWED_ORIGINS: list[str] | None = None
@@ -148,41 +212,80 @@ class Settings(BaseSettings):
         if any(origin in {"*", "null"} for origin in self.ALLOWED_ORIGINS):
             raise ValueError("ALLOWED_ORIGINS must contain exact HTTPS origins in production and explicit trusted origins in development")
         if production:
-            # Staging gates on the shared store first; production keeps the application-config
-            # checks first. Both environments enforce every check below.
-            if self.APP_ENV == "staging":
-                _require_shared_rate_limit_store(self.RATE_LIMIT_STORAGE_URI)
-            if self.DEBUG:
-                raise ValueError("DEBUG must be false when APP_ENV=production")
-            for origin in self.ALLOWED_ORIGINS:
-                try:
-                    url = urlsplit(origin)
-                    valid_port = url.port is None or 0 < url.port <= 65535
-                except ValueError:
-                    valid_port = False
-                if (not valid_port or not url.hostname or url.username is not None
-                        or origin != f"https://{url.netloc}" or "*" in origin
-                        or any(char.isspace() for char in origin)):
-                    raise ValueError("ALLOWED_ORIGINS must contain exact HTTPS origins in production")
-            if not self.MAIL_USE_TLS:
-                raise ValueError("MAIL_USE_TLS is required for production SMTP credentials")
-            if not self.MAIL_PASSWORD.strip() or _PLACEHOLDER_SECRET.search(self.MAIL_PASSWORD):
-                raise ValueError("MAIL_PASSWORD requires a configured SMTP credential")
-            if not self.RECAPTCHA_SECRET_KEY or not self.RECAPTCHA_SECRET_KEY.strip() or _PLACEHOLDER_SECRET.search(self.RECAPTCHA_SECRET_KEY):
-                raise ValueError("RECAPTCHA_SECRET_KEY must be set when APP_ENV=production")
-            if not self.RECAPTCHA_ENFORCED:
-                raise ValueError("RECAPTCHA_ENFORCED must be true when APP_ENV=production")
-            if self.APP_ENV == "production":
-                _require_shared_rate_limit_store(self.RATE_LIMIT_STORAGE_URI)
+            self._validate_deployment_settings(self.ALLOWED_ORIGINS)
         return self
 
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        case_sensitive = True
-        extra = "ignore"  # Allow extra env vars like POSTGRES_*
-        # A failed check must not echo every setting (database URL, SMTP password, SECRET_KEY) into logs.
-        hide_input_in_errors = True
+    def _validate_deployment_settings(self, origins: list[str]) -> None:
+        if self.DEBUG:
+            raise ValueError("DEBUG must be false in staging and production")
+        for origin in origins:
+            try:
+                url = urlsplit(origin)
+                valid_port = url.port is None or url.port > 0
+                exact = (
+                    valid_port
+                    and url.hostname
+                    and url.username is None
+                    and "\\" not in origin
+                    and origin == f"https://{url.netloc}"
+                    and "*" not in origin
+                    and not any(char.isspace() or ord(char) < 32 for char in origin)
+                )
+            except ValueError:
+                exact = False
+            if not exact:
+                raise ValueError(
+                    "ALLOWED_ORIGINS must contain exact HTTPS origins in staging and production"
+                )
+        _require_shared_rate_limit_store(self.RATE_LIMIT_STORAGE_URI)
+        if not self.MAIL_USE_TLS:
+            raise ValueError("MAIL_USE_TLS is required for deployed SMTP credentials")
+        for name in (
+            "MAIL_SERVER",
+            "MAIL_USERNAME",
+            "MAIL_PASSWORD",
+            "RECAPTCHA_SECRET_KEY",
+            "GOOGLE_MAPS_API_KEY",
+        ):
+            if not _configured(getattr(self, name)):
+                raise ValueError(f"{name} requires a configured value in staging and production")
+        try:
+            validate_email(self.MAIL_FROM, check_deliverability=False)
+        except EmailNotValidError:
+            raise ValueError("MAIL_FROM must be a valid sender address") from None
+        if not self.RECAPTCHA_ENFORCED:
+            raise ValueError("RECAPTCHA_ENFORCED must be true in staging and production")
+        if self.GOOGLE_MAPS_BASE_URL != _MAPS_ENDPOINT:
+            raise ValueError(
+                "GOOGLE_MAPS_BASE_URL must use the configured Google HTTPS endpoint in staging and production"
+            )
+        if len(set(self.SECRET_KEY)) < 8:
+            raise ValueError(
+                f"SECRET_KEY requires a generated value. Generate one with: {_GENERATE_HINT}"
+            )
+        domain = self.LIFECONNECT_DOMAIN or ""
+        if len(domain) > 253 or not _DNS_NAME.fullmatch(domain):
+            raise ValueError(
+                "LIFECONNECT_DOMAIN must be a lowercase DNS hostname without a scheme, port or path"
+            )
+        try:
+            db = make_url(self.DATABASE_URL)
+            valid_db = (
+                db.drivername in {"postgres", "postgresql", "postgresql+asyncpg"}
+                and db.host
+                and db.username
+                and db.database
+                and db.port != 0
+                and (db.port is None or 0 < db.port <= 65535)
+                and _generated_password(db.password)
+            )
+        except (ArgumentError, ValueError):
+            valid_db = False
+        if not valid_db:
+            raise ValueError(
+                "DATABASE_URL requires a PostgreSQL host, database, user and generated password "
+                "of at least 20 characters"
+            )
 
 
 @lru_cache()

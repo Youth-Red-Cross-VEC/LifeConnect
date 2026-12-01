@@ -5,14 +5,65 @@ Adds security headers to all HTTP responses to protect against common attacks.
 """
 
 import logging
+from time import perf_counter
 import uuid
 
+from starlette.datastructures import MutableHeaders
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from structlog.contextvars import bound_contextvars
 from typing import Callable
 
 logger = logging.getLogger(__name__)
+
+
+class RequestLoggingMiddleware:
+    """Attach a server-generated ID and log only fixed metadata and route templates."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request_id = uuid.uuid4().hex
+        scope.setdefault("state", {})["request_id"] = request_id
+        started = perf_counter()
+        status = 500
+
+        async def send_with_id(message: Message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                MutableHeaders(scope=message)["X-Request-ID"] = request_id
+            await send(message)
+
+        with bound_contextvars(request_id=request_id):
+            try:
+                await self.app(scope, receive, send_with_id)
+            finally:
+                method = scope["method"]
+                route = scope.get("route")
+                logger.info(
+                    "HTTP request",
+                    extra={
+                        "request_id": request_id,
+                        "method": (
+                            method
+                            if method
+                            in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+                            else "OTHER"
+                        ),
+                        "route": getattr(route, "path", "unmatched"),
+                        "operation": getattr(route, "unique_id", getattr(route, "name", None)),
+                        "status": status,
+                        "duration_ms": round((perf_counter() - started) * 1000, 2),
+                    },
+                )
 
 
 class CatchAllMiddleware(BaseHTTPMiddleware):

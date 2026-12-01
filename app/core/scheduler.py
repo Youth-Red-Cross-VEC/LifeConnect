@@ -1,3 +1,11 @@
+from apscheduler.events import (
+    EVENT_JOB_ERROR,
+    EVENT_JOB_EXECUTED,
+    EVENT_JOB_MAX_INSTANCES,
+    EVENT_JOB_MISSED,
+    JobExecutionEvent,
+    JobSubmissionEvent,
+)
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -8,6 +16,33 @@ logger = logging.getLogger(__name__)
 
 # How late (after its scheduled time) a job may still start: covers a container restart or a deploy.
 MISFIRE_GRACE_SECONDS = 6 * 60 * 60
+
+
+def _log_job_outcome(event: JobExecutionEvent | JobSubmissionEvent) -> None:
+    schedule = (
+        event.scheduled_run_times
+        if event.code == EVENT_JOB_MAX_INSTANCES
+        else [event.scheduled_run_time]
+    )
+    if event.code == EVENT_JOB_EXECUTED:
+        outcome = "skipped_lock" if event.retval is False else "succeeded"
+    else:
+        outcome = {
+            EVENT_JOB_ERROR: "failed",
+            EVENT_JOB_MISSED: "missed",
+            EVENT_JOB_MAX_INSTANCES: "skipped_overlap",
+        }[event.code]
+    level = logging.INFO if outcome == "succeeded" else logging.WARNING
+    for scheduled_at in schedule:
+        logger.log(
+            level,
+            "Scheduled job outcome",
+            extra={
+                "job_id": event.job_id,
+                "outcome": outcome,
+                "scheduled_at": scheduled_at.isoformat(),
+            },
+        )
 
 
 class Scheduler:
@@ -35,6 +70,10 @@ class Scheduler:
                 "coalesce": True,
                 "max_instances": 1,
             },
+        )
+        self.scheduler.add_listener(
+            _log_job_outcome,
+            EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED | EVENT_JOB_MAX_INSTANCES,
         )
         self._jobs: dict[str, Any] = {}
 
@@ -139,6 +178,8 @@ def start_scheduler_if_enabled(settings, database) -> Scheduler | None:
     from app.tasks import setup_scheduled_jobs
 
     instance = init_scheduler(timezone=settings.SCHEDULER_TIMEZONE)
+    # APScheduler's default executor includes raw exception traces. The listener above logs safe outcomes.
+    logging.getLogger("apscheduler.executors.default").setLevel(logging.CRITICAL + 1)
     setup_scheduled_jobs(instance, database)
     instance.start()
     return instance

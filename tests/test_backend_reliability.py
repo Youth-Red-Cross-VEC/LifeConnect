@@ -57,7 +57,8 @@ async def test_smtp_connection_failure_closes_transport_and_returns_zero(monkeyp
 
     monkeypatch.setattr("app.services.email_service.aiosmtplib.SMTP", SMTP)
     service = EmailService(SimpleNamespace(
-        MAIL_SERVER="mail.invalid", MAIL_PORT=587, MAIL_USE_TLS=True, MAIL_USERNAME="", MAIL_PASSWORD=""
+        MAIL_SERVER="mail.invalid", MAIL_PORT=587, MAIL_USE_TLS=True, MAIL_USERNAME="", MAIL_PASSWORD="",
+        MAIL_CA_FILE=None,
     ))
     result = await service.send_many([{
         "to": "recipient@example.test", "subject": "test", "html_body": "test"
@@ -77,6 +78,24 @@ async def test_recaptcha_malformed_reply_then_recovery(monkeypatch):
     assert not await recaptcha.verify_recaptcha("test", "login")
     assert not await recaptcha.verify_recaptcha("test", "login")
     assert await recaptcha.verify_recaptcha("test", "login")
+
+
+@pytest.mark.parametrize("profile", ["staging", "production"])
+async def test_deployed_recaptcha_requires_matching_hostname(monkeypatch, profile):
+    hostname = "portal.example.test"
+    monkeypatch.setattr(recaptcha, "get_settings", lambda: SimpleNamespace(
+        RECAPTCHA_SECRET_KEY="synthetic", APP_ENV=profile, LIFECONNECT_DOMAIN=hostname,
+    ))
+    replies = iter([{}, {"hostname": "other.example.test"}, {"hostname": hostname}])
+
+    async def verify(*args, **kwargs):
+        payload = {"success": True, "score": .9, "action": "login", **next(replies)}
+        return httpx.Response(200, json=payload, request=httpx.Request("POST", "https://provider.invalid"))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", verify)
+    assert not await recaptcha.verify_recaptcha("synthetic-token", "login")
+    assert not await recaptcha.verify_recaptcha("synthetic-token", "login")
+    assert await recaptcha.verify_recaptcha("synthetic-token", "login")
 
 
 @pytest.mark.asyncio

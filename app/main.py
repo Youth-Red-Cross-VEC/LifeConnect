@@ -4,22 +4,24 @@ LifeConnect API - Blood Donation Management System
 FastAPI application factory and main entry point.
 """
 
+import logging
+import uuid
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-import logging
-import uuid
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from app.api.v1 import router as v1_router
 from app.config import get_settings
 from app.core.api_limits import ApiRequestLimits
 from app.core.database import init_db
-from app.core.scheduler import start_scheduler_if_enabled
-from app.core.logging import setup_logging
 from app.core.exceptions import LifeConnectException
+from app.core.logging import setup_logging
 from app.core.rate_limiter import close_rate_storage, setup_rate_limiting
-from app.api.v1 import router as v1_router
+from app.core.scheduler import start_scheduler_if_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +68,8 @@ async def lifespan(app: FastAPI):
 
     # Jobs run in a dedicated process (python -m app.scheduler_worker), not in web workers
     try:
+        if settings.APP_ENV in {"staging", "production"}:
+            await database.verify_runtime_role()
         scheduler = start_scheduler_if_enabled(settings, database)
         try:
             yield
@@ -101,7 +105,11 @@ def create_app() -> FastAPI:
     )
 
     # Middleware registration proceeds from the innermost layer outward.
-    from app.core.middleware import CatchAllMiddleware, SecurityHeadersMiddleware
+    from app.core.middleware import (
+        CatchAllMiddleware,
+        RequestLoggingMiddleware,
+        SecurityHeadersMiddleware,
+    )
 
     # Configure rate limiting
     app.add_middleware(ApiRequestLimits)
@@ -116,10 +124,15 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
-        expose_headers=["Retry-After", "Content-Disposition"],
+        expose_headers=["Retry-After", "Content-Disposition", "X-Request-ID"],
     )
 
+    if settings.LIFECONNECT_DOMAIN and settings.APP_ENV in {"production", "staging"}:
+        app.add_middleware(
+            TrustedHostMiddleware, allowed_hosts=[settings.LIFECONNECT_DOMAIN], www_redirect=False
+        )
     app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(RequestLoggingMiddleware)
 
     # Exception handlers
     app.add_exception_handler(LifeConnectException, lifeconnect_exception_handler)
@@ -132,10 +145,17 @@ def create_app() -> FastAPI:
     @app.exception_handler(Exception)
     async def general_exception_handler(request: Request, exc: Exception):
         error_id = uuid.uuid4().hex
-        logger.error("Unhandled request failure error_id=%s type=%s", error_id, type(exc).__name__)
+        request_id = getattr(request.state, "request_id", error_id)
+        logger.error(
+            "Unhandled request failure error_id=%s type=%s",
+            error_id,
+            type(exc).__name__,
+            extra={"request_id": request_id},
+        )
         return JSONResponse(
             status_code=500,
             content={"detail": "Internal server error", "error_id": error_id},
+            headers={"X-Request-ID": request_id},
         )
 
     # Include routers
@@ -146,4 +166,3 @@ def create_app() -> FastAPI:
 
 # Create the app instance
 app = create_app()
-

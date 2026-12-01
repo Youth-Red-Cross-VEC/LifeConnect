@@ -83,7 +83,7 @@ class CertificateService:
     
     Uses Pillow to draw donor information on a template image.
     """
-    
+
     def __init__(
         self,
         template_dir: str = "app/static/images/certificate_templates",
@@ -122,11 +122,13 @@ class CertificateService:
                 try:
                     return ImageFont.truetype(str(path), size)
                 except OSError as e:
-                    logger.warning(f"CERT_FONT_PATH '{path}' could not be loaded ({e}); using default font")
+                    logger.warning(
+                        "Configured certificate font could not be loaded", error=type(e).__name__
+                    )
             else:
-                logger.warning(f"CERT_FONT_PATH '{path}' does not exist; using default font")
+                logger.warning("Configured certificate font does not exist")
         return ImageFont.load_default()
-    
+
     async def generate_certificate(
         self,
         donor_name: str,
@@ -167,7 +169,7 @@ class CertificateService:
         """Synchronous certificate generation using Pillow."""
         self._ensure_output_dir()
         template_path = self.template_dir / template_name
-        
+
         try:
             with Image.open(template_path, formats=["PNG"]) as source:
                 if source.width * source.height > 16_000_000 or source.width < 720 or source.height < 500:
@@ -221,10 +223,10 @@ class CertificateService:
         width = 800
         self._ensure_output_dir()
         font = self._load_font(25)
-        
+
         # Draw title
         title = "BLOOD DONATION CERTIFICATE"
-        
+
         # Draw content
         lines = [
             "This is to certify that",
@@ -237,7 +239,7 @@ class CertificateService:
             "",
             "Thank you for saving lives!",
         ]
-        
+
         # Wrap by rendered width, including long IDs or names without spaces.
         wrapped = []
         for line in lines:
@@ -284,7 +286,7 @@ class CertificateService:
         if file_path and file_path.is_file():
             return file_path
         return None
-    
+
     async def list_certificates(self) -> list[str]:
         """List all generated certificates."""
         if not self.output_dir.exists():
@@ -295,7 +297,7 @@ class CertificateService:
             for f in self.output_dir.glob(pattern)
             if self._resolve_safe(f.name) is not None and f.is_file()
         )
-    
+
     def entry_remains(self, filename: str) -> bool:
         if not _CERT_FILENAME_RE.fullmatch(filename):
             return False

@@ -1,5 +1,6 @@
 """Opt-in HTTPS Edge journey with real Nginx, Uvicorn and disposable SQLite accounts."""
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -60,14 +61,16 @@ async def test_https_session_and_certificate(client, test_session, tmp_path, mon
     snippets = tmp_path / "snippets"
     snippets.mkdir()
     shutil.copy(frontend / "security-headers.conf", snippets)
-    log_format = (frontend / "nginx-upstream.conf").read_text().splitlines()[0]
-    assert log_format.startswith("log_format lifeconnect_safe")
+    logging_config = (frontend / "nginx-upstream.conf").read_text().partition("client_header_timeout")[0]
+    if os.name == "nt":
+        logging_config = logging_config.replace("/dev/null", "NUL")
     config = f"""
 daemon off;
 master_process off;
+error_log logs/error.log warn;
 events {{ worker_connections 64; }}
 http {{
-    {log_format}
+    {logging_config}
     access_log logs/access.log lifeconnect_safe;
     types {{ text/html html; application/javascript js; text/css css; }}
     map $scheme $lifeconnect_hsts {{ https "max-age=31536000"; }}
@@ -116,6 +119,8 @@ http {{
                 await context.route("https://**/*", lambda route: route.continue_() if route.request.url.startswith("https://localhost:") else route.abort())
                 spa = await page.goto(origin + "/donor/login?privacy_marker=synthetic")
                 assert spa.status == 200 and "frame-ancestors 'none'" in spa.headers["content-security-policy"]
+                assert spa.headers["cache-control"] == "no-cache"
+                assert (await context.request.get(origin + "/healthz")).status == 404
                 await page.locator('input[type="password"]').wait_for()
                 blood_banks_url = origin + "/api/v1/hospitals/blood-banks?page_size=200"
                 async with page.expect_response(lambda response: response.url == blood_banks_url) as banks:
@@ -198,7 +203,17 @@ http {{
                 assert file.status == 200 and (await file.body()).startswith(b"\x89PNG")
                 assert file.headers["strict-transport-security"] == "max-age=31536000"
                 assert "default-src 'none'" in file.headers["content-security-policy"]
-                assert "privacy_marker" not in (tmp_path / "logs/access.log").read_text()
+                assert "no-store" in file.headers["cache-control"]
+                rejected = await context.request.post(origin + "/api/v1/test?edge_error_marker=synthetic",
+                                                      data="x" * 65537)
+                assert rejected.status == 413
+                access_log = (tmp_path / "logs/access.log").read_text()
+                master_log = (tmp_path / "logs/error.log").read_text()
+                assert "privacy_marker" not in access_log and "edge_error_marker" not in access_log + master_log
+                records = [json.loads(line) for line in access_log.splitlines()]
+                assert any(row["traffic"] == "api" and row["status"] == 413 for row in records)
+                assert any(row["request_id"] == file.headers["x-request-id"] and row["upstream_status"] == "200"
+                           for row in records)
                 assert "attachment" in file.headers["content-disposition"]
                 status, donor = await post("/api/v1/auth/donor/login",
                                           {"email": "donor1@example.com", "password": "Secret123"})

@@ -1,0 +1,103 @@
+# Apply after docker-compose.yml and docker-compose.prod.yml.
+name: lifeconnect-staging
+
+x-staging-app-env: &staging-app-env
+  APP_ENV: staging
+  ALLOWED_ORIGINS: "[]"
+  DATABASE_URL: postgresql+asyncpg://lifeconnect_runtime:${LIFECONNECT_STAGING_RUNTIME_PASSWORD:?set the staging runtime database password}@postgres:5432/lifeconnect_staging
+  RATE_LIMIT_STORAGE_URI: redis://:${LIFECONNECT_STAGING_REDIS_PASSWORD:?set the staging Redis password}@redis:6379/0
+  MAIL_SERVER: mailpit
+  MAIL_PORT: "1025"
+  MAIL_USERNAME: staging
+  MAIL_FROM: staging@example.com
+  MAIL_USE_TLS: "true"
+  MAIL_CA_FILE: /run/secrets/staging_smtp_ca
+  NOTIFY_INCLUDE_CONTACT: "false"
+
+services:
+  postgres:
+    container_name: !reset null
+    environment:
+      POSTGRES_USER: lifeconnect_staging_bootstrap
+      POSTGRES_DB: lifeconnect_staging
+
+  api:
+    container_name: !reset null
+    environment:
+      <<: *staging-app-env
+      FORWARDED_ALLOW_IPS: 172.29.0.10
+    networks: [default, data, mail]
+    secrets: [staging_smtp_ca]
+    volumes:
+      - ./scripts/load_dev_data.py:/code/scripts/load_dev_data.py:ro
+      - ./docs/initial_data.sql:/code/docs/initial_data.sql:ro
+      - ./docs/SyntheticData.sql:/code/docs/SyntheticData.sql:ro
+    depends_on:
+      mailpit:
+        condition: service_healthy
+
+  scheduler:
+    container_name: !reset null
+    environment: *staging-app-env
+    secrets: [staging_smtp_ca]
+
+  migrate:
+    environment:
+      LIFECONNECT_STAGING_MIGRATION: "true"
+
+  frontend:
+    container_name: !reset null
+    ports: !override
+      - "127.0.0.1:${LIFECONNECT_STAGING_HTTPS_PORT:-8443}:443"
+    networks:
+      default:
+        ipv4_address: 172.29.0.10
+
+  mailpit:
+    image: ${LIFECONNECT_STAGING_MAIL_IMAGE:-axllent/mailpit:v1.34.0}
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
+    environment:
+      MP_DATABASE: /tmp/mailpit.db
+      MP_DISABLE_VERSION_CHECK: "true"
+      MP_MAX_MESSAGES: "100"
+      MP_MAX_AGE: 24h
+      MP_MAX_MESSAGE_SIZE: "10"
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+      MP_SMTP_TLS_CERT: /run/secrets/staging_smtp_cert
+      MP_SMTP_TLS_KEY: /run/secrets/staging_smtp_key
+      MP_SMTP_AUTH_FILE: /run/secrets/staging_smtp_auth
+      MP_SMTP_ALLOWED_RECIPIENTS: '(?i)@example\.com$'
+    secrets: [staging_smtp_cert, staging_smtp_key, staging_smtp_auth]
+    networks: [mail]
+    restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config: !override
+        - subnet: 172.29.0.0/24
+  mail:
+    internal: true
+
+volumes:
+  postgres_data:
+    name: lifeconnect-staging-postgres-data
+  redis_data:
+    name: lifeconnect-staging-redis-data
+  generated_certificates:
+    name: lifeconnect-staging-certificates
+
+secrets:
+  staging_smtp_ca:
+    file: ${LIFECONNECT_STAGING_SMTP_DIR:?set the staging SMTP secret directory}/ca.pem
+  staging_smtp_cert:
+    file: ${LIFECONNECT_STAGING_SMTP_DIR:?set the staging SMTP secret directory}/server.pem
+  staging_smtp_key:
+    file: ${LIFECONNECT_STAGING_SMTP_DIR:?set the staging SMTP secret directory}/server-key.pem
+  staging_smtp_auth:
+    file: ${LIFECONNECT_STAGING_SMTP_DIR:?set the staging SMTP secret directory}/auth.txt

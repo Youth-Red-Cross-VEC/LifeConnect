@@ -52,6 +52,12 @@ async def verify_recaptcha(token: str, action: str | None = None) -> bool:
         if action and result.get("action") != action:
             logger.warning("reCAPTCHA action mismatch")
             return False
+        if (
+            settings.APP_ENV in {"staging", "production"}
+            and result.get("hostname") != settings.LIFECONNECT_DOMAIN
+        ):
+            logger.warning("reCAPTCHA hostname mismatch")
+            return False
 
         logger.info("reCAPTCHA v3 passed — score: %.2f, action: %s", score, action)
         return True

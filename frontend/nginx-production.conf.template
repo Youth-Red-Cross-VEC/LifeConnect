@@ -2,6 +2,14 @@ server_names_hash_bucket_size 512;
 
 server {
     listen 80 default_server;
+    server_name _;
+    server_tokens off;
+    access_log /var/log/nginx/access.log lifeconnect_safe;
+    return 421;
+}
+
+server {
+    listen 80;
     server_name ${LIFECONNECT_DOMAIN};
     server_tokens off;
     access_log /var/log/nginx/access.log lifeconnect_safe;

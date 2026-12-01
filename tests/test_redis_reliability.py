@@ -30,7 +30,8 @@ def isolated_store(tmp_path):
         port = reservation.getsockname()[1]
     password = secrets.token_hex(32)
     config = tmp_path / "redis.conf"
-    config.write_text(f'bind 127.0.0.1\nport {port}\nrequirepass {password}\nappendonly yes\nsave ""\n')
+    config.write_text(f'bind 127.0.0.1\nport {port}\nrequirepass {password}\nappendonly yes\n'
+                      'appendfsync everysec\nsave ""\nmaxmemory 128mb\nmaxmemory-policy noeviction\n')
     uri = SecretStr(f"redis://:{password}@127.0.0.1:{port}/0")
     from redis.backoff import NoBackoff
     from redis.retry import Retry
@@ -93,6 +94,14 @@ async def test_shared_budget_outage_restart_and_recovery(isolated_store):
     try:
         async with first, second:
             with running():
+                import redis
+
+                unauthenticated = redis.Redis(host="127.0.0.1", port=inspector.connection_pool.connection_kwargs["port"])
+                try:
+                    with pytest.raises(redis.AuthenticationError):
+                        unauthenticated.ping()
+                finally:
+                    unauthenticated.close()
                 responses = await asyncio.gather(*[
                     (first if i % 2 else second).get("/protected", params=account) for i in range(8)
                 ])
@@ -117,6 +126,13 @@ async def test_shared_budget_outage_restart_and_recovery(isolated_store):
                 assert (await second.get("/protected", params=account)).status_code == 429
                 assert (await first.get("/protected", params={"email": "other@example.com"})).status_code == 200
                 assert len(accepted) == 4
+                inspector.config_set("maxmemory", 1)
+                try:
+                    denied = await first.get("/protected", params={"email": "over-capacity@example.com"})
+                    assert denied.status_code == 503 and len(accepted) == 4
+                finally:
+                    inspector.config_set("maxmemory", "128mb")
+                assert (await first.get("/protected", params={"email": "over-capacity@example.com"})).status_code == 200
     finally:
         close_rate_storage(app1.state.limiter)
         close_rate_storage(app2.state.limiter)

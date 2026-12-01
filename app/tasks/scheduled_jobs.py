@@ -1,23 +1,23 @@
-from datetime import date, datetime, timedelta
 import asyncio
 import logging
 import zlib
-from datetime import timezone
-
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, select, text
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.database import Database
+from app.models.otp import OtpCode, OtpFailureWindow
+from app.models.privacy import ErasureFile
+from app.models.refresh_session import RefreshSession
 from app.repositories.blood_request import BloodRequestRepository
 from app.repositories.donor import DonorRepository
-from app.models.otp import OtpCode, OtpFailureWindow
-from app.models.refresh_session import RefreshSession
-from app.utils.dates import utcnow
 from app.services.certificate_service import get_certificate_service
-from app.models.privacy import ErasureFile
+from app.utils.dates import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def _scheduler_today() -> date:
     return datetime.now(ZoneInfo(get_settings().SCHEDULER_TIMEZONE)).date()
 
 
-async def expire_blood_requests(db: Database) -> None:
+async def expire_blood_requests(db: Database) -> bool:
     """
     Mark overdue pending and approved requests as expired.
     Runs daily at midnight.
@@ -52,16 +52,17 @@ async def expire_blood_requests(db: Database) -> None:
         async with db.session() as session:
             if not await try_job_lock(session, "expire_blood_requests"):
                 logger.info("expire_blood_requests already running elsewhere; skipping")
-                return
+                return False
             repo = BloodRequestRepository(session)
             count = await repo.expire_overdue_requests(utcnow())
-            logger.info(f"Expired {count} blood request(s)")
+        logger.info(f"Expired {count} blood request(s)")
+        return True
     except Exception as e:
         logger.error(f"Error in expire_blood_requests: {type(e).__name__}")
         raise RuntimeError("Scheduled job failed") from None
 
 
-async def activate_donor_status(db: Database) -> None:
+async def activate_donor_status(db: Database) -> bool:
     """
     Make donors available again once DONATION_COOLDOWN_DAYS have passed since their last donation.
     Runs daily at midnight.
@@ -73,17 +74,18 @@ async def activate_donor_status(db: Database) -> None:
         async with db.session() as session:
             if not await try_job_lock(session, "activate_donor_status"):
                 logger.info("activate_donor_status already running elsewhere; skipping")
-                return
+                return False
             repo = DonorRepository(session)
             cutoff_date = _scheduler_today() - timedelta(days=get_settings().DONATION_COOLDOWN_DAYS)
             count = await repo.reactivate_eligible_donors(cutoff_date)
-            logger.info(f"Reactivated {count} donor(s)")
+        logger.info(f"Reactivated {count} donor(s)")
+        return True
     except Exception as e:
         logger.error(f"Error in activate_donor_status: {type(e).__name__}")
         raise RuntimeError("Scheduled job failed") from None
 
 
-async def purge_expired_auth_records(db: Database) -> None:
+async def purge_expired_auth_records(db: Database) -> bool:
     """
     Delete expired one-time codes and refresh sessions (nothing can use them any more).
     Runs daily; see docs/DATA_RETENTION.md.
@@ -92,7 +94,7 @@ async def purge_expired_auth_records(db: Database) -> None:
         async with db.session() as session:
             if not await try_job_lock(session, "purge_expired_auth_records"):
                 logger.info("purge_expired_auth_records already running elsewhere; skipping")
-                return
+                return False
             now = utcnow()
             otps = await session.execute(delete(OtpCode).where(OtpCode.expires_at <= now))
             sessions = await session.execute(delete(RefreshSession).where(
@@ -101,22 +103,25 @@ async def purge_expired_auth_records(db: Database) -> None:
             failures = await session.execute(delete(OtpFailureWindow).where(
                 OtpFailureWindow.window_started_at <= now - timedelta(hours=1)
             ))
-            logger.info(
-                "Purged %s OTP(s), %s refresh token(s), and %s OTP failure window(s)",
-                otps.rowcount, sessions.rowcount, failures.rowcount,
-            )
+        logger.info(
+            "Purged %s OTP(s), %s refresh token(s), and %s OTP failure window(s)",
+            cast(CursorResult[Any], otps).rowcount,
+            cast(CursorResult[Any], sessions).rowcount,
+            cast(CursorResult[Any], failures).rowcount,
+        )
+        return True
     except Exception as e:
         logger.error(f"Error in purge_expired_auth_records: {type(e).__name__}")
         raise RuntimeError("Scheduled job failed") from None
 
 
-async def purge_old_certificates(db: Database) -> None:
+async def purge_old_certificates(db: Database) -> bool:
     """Delete certificate files older than the configured retention period."""
     try:
         async with db.session() as session:
             if not await try_job_lock(session, "purge_old_certificates"):
                 logger.info("purge_old_certificates already running elsewhere; skipping")
-                return
+                return False
             service = get_certificate_service()
             pending = await session.scalars(select(ErasureFile).order_by(ErasureFile.filename).with_for_update(skip_locked=True))
             for entry in pending:
@@ -129,7 +134,8 @@ async def purge_old_certificates(db: Database) -> None:
                         await session.delete(entry)
             cutoff = utcnow().replace(tzinfo=timezone.utc).timestamp() - get_settings().CERT_RETENTION_DAYS * 86400
             deleted = await asyncio.to_thread(service.purge_expired_files, cutoff)
-            logger.info("Purged %s expired certificate file(s)", deleted)
+        logger.info("Purged %s expired certificate file(s)", deleted)
+        return True
     except Exception as e:
         logger.error("Error in purge_old_certificates: %s", type(e).__name__)
         raise RuntimeError("Scheduled job failed") from None

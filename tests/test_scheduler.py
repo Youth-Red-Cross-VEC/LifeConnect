@@ -1,8 +1,13 @@
 """Scheduler must be opt-in per process and jobs must not double-run."""
 
+import asyncio
 import os
+import subprocess
+import sys
+import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
@@ -49,6 +54,83 @@ async def test_scheduler_started_when_enabled():
     finally:
         started.shutdown()
         sched_mod.scheduler = None
+
+
+@pytest.mark.asyncio
+async def test_scheduler_emits_safe_job_outcomes(caplog):
+    from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
+    from app.core import scheduler as sched_mod
+
+    caplog.set_level("INFO")
+    observed = asyncio.Event()
+    received = []
+
+    def collect(event):
+        received.append(event)
+        if len(received) == 3:
+            observed.set()
+
+    async def succeeds():
+        return True
+
+    async def fails():
+        raise RuntimeError("synthetic-private-email@example.com")
+
+    async def skips_lock():
+        return False
+
+    started = start_scheduler_if_enabled(Settings(**BASE, SCHEDULER_ENABLED=True), object())
+    assert started is not None
+    try:
+        started.scheduler.add_listener(collect, EVENT_JOB_ERROR | EVENT_JOB_EXECUTED)
+        for job in (succeeds, fails, skips_lock):
+            started.scheduler.add_job(job, id=job.__name__)
+        await asyncio.wait_for(observed.wait(), timeout=5)
+    finally:
+        started.shutdown()
+        sched_mod.scheduler = None
+
+    results = {record.job_id: record.outcome for record in caplog.records
+               if record.getMessage() == "Scheduled job outcome" and record.scheduled_at}
+    assert results == {"succeeds": "succeeded", "fails": "failed", "skips_lock": "skipped_lock"}
+    assert "synthetic-private-email" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_disabled_dedicated_worker_exits_and_disposes_database(monkeypatch):
+    from app import scheduler_worker
+
+    close = AsyncMock()
+    monkeypatch.setattr(scheduler_worker, "get_settings", lambda: Settings(**BASE))
+    monkeypatch.setattr(scheduler_worker, "init_db", lambda **kwargs: SimpleNamespace(close=close))
+    with pytest.raises(SystemExit, match="Dedicated scheduler requires"):
+        await scheduler_worker.main()
+    close.assert_awaited_once()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX SIGTERM handling")
+def test_dedicated_worker_shuts_down_cleanly_on_sigterm(tmp_path):
+    log = tmp_path / "scheduler.log"
+    env = {**os.environ, **BASE, "APP_ENV": "development", "SCHEDULER_ENABLED": "true",
+           "RUN_SCHEDULER": "true", "SCHEDULER_TIMEZONE": "Asia/Kolkata"}
+    with log.open("wb") as output, subprocess.Popen(
+        [sys.executable, "-m", "app.scheduler_worker"], env=env, stdout=output, stderr=subprocess.STDOUT,
+    ) as worker:
+        try:
+            # The process imports the full worker stack, including on emulated Linux.
+            deadline = time.monotonic() + 120
+            while worker.poll() is None and time.monotonic() < deadline:
+                if "Scheduler started" in log.read_text(encoding="utf-8"):
+                    break
+                time.sleep(0.1)
+            assert "Scheduler started" in log.read_text(encoding="utf-8"), f"Worker exit status: {worker.poll()}"
+            worker.terminate()
+            assert worker.wait(timeout=15) == 0
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+    assert "Scheduler shutdown" in log.read_text(encoding="utf-8")
+    assert "Database connections closed" in log.read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio

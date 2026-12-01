@@ -17,6 +17,7 @@ async def test_connect_retry_then_acceptance(monkeypatch):
     service = EmailService(get_settings())
     assert await service.send_otp_email("synthetic@example.com", "012345", "Donor", "donor_enrollment")
     assert relay.await_count == 2
+    assert relay.await_args.kwargs["validate_certs"] is True
     assert "registration" in relay.await_args.args[0]["Subject"]
 
 

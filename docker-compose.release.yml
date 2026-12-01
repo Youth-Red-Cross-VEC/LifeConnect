@@ -1,0 +1,16 @@
+# Apply after docker-compose.prod.yml to run the exact images approved at the release gate.
+x-api-release: &api-release
+  image: ${LIFECONNECT_API_RELEASE_IMAGE:?set the reviewed API image digest}
+  build: !reset null
+
+services:
+  api: *api-release
+  scheduler: *api-release
+  migrate: *api-release
+  frontend:
+    image: ${LIFECONNECT_FRONTEND_RELEASE_IMAGE:?set the reviewed frontend image digest}
+    build: !reset null
+  postgres:
+    image: ${LIFECONNECT_POSTGRES_IMAGE:?set the reviewed PostgreSQL 16 image digest}
+  redis:
+    image: ${LIFECONNECT_REDIS_IMAGE:?set the reviewed Redis image digest}

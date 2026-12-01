@@ -32,6 +32,7 @@ from tests.test_migrations import _run_alembic
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = [sys.executable, str(ROOT / "scripts/recovery_bundle.py")]
+ARCHIVE = [sys.executable, str(ROOT / "scripts/recovery_archive.py")]
 
 
 def invoke(argv, env, success=True):
@@ -111,6 +112,94 @@ async def review_erasure(client, receipt, admin):
                               json={"decision": "approve"})
 
 
+@pytest.fixture(scope="module")
+def archive_keyrings(tmp_path_factory):
+    if not shutil.which("gpg"):
+        yield None
+        return
+    folder = tmp_path_factory.mktemp("dr-gpg")
+    private, public = folder / "private", folder / "public"
+    private.mkdir(mode=0o700)
+    public.mkdir(mode=0o700)
+    try:
+        command = ["gpg", "--no-options", "--batch", "--no-tty", "--homedir", "."]
+        subprocess.run([*command, "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key",
+                        "Synthetic Recovery <recovery@example.test>", "default", "default", "1d"],
+                       cwd=private, check=True, timeout=45, capture_output=True)
+        listing = subprocess.check_output([*command, "--with-colons", "--list-keys"], cwd=private, text=True, timeout=20)
+        fingerprint = next(row.split(":")[9] for row in listing.splitlines() if row.startswith("fpr:"))
+        key = subprocess.check_output([*command, "--export", fingerprint], cwd=private, timeout=20)
+        subprocess.run([*command, "--import"], cwd=public, input=key, check=True, timeout=20, capture_output=True)
+        yield private, public, fingerprint
+    finally:
+        if shutil.which("gpgconf"):
+            for home in (private, public):
+                subprocess.run(["gpgconf", "--homedir", ".", "--kill", "gpg-agent"],
+                               cwd=home, check=False, capture_output=True, timeout=10)
+
+
+def seal_bundle(bundle, archive, keyrings):
+    _, public, fingerprint = keyrings
+    command = [*ARCHIVE, "seal", "--bundle", str(bundle), "--output", str(archive),
+               "--gpg-home", str(public), "--recipient", fingerprint]
+    digest_output = invoke(command, os.environ)
+    assert recovery_bundle.digest(archive) in digest_output
+    return command
+
+
+def unseal_command(archive, destination, digest, keyring):
+    return [*ARCHIVE, "unseal", "--archive", str(archive), "--output", str(destination),
+            "--sha256", digest, "--gpg-home", str(keyring)]
+
+
+def test_encrypted_bundle_integrity_and_key_separation(tmp_path, archive_keyrings):
+    if archive_keyrings is None:
+        pytest.skip("GnuPG is required for the encrypted recovery archive drill")
+    private, public, _ = archive_keyrings
+    bundle = tmp_path / "bundle"
+    files = bundle / "certificates"
+    files.mkdir(parents=True)
+    name = "synthetic_20261126_120000_certificate.txt"
+    certificate = files / name
+    marker = b"Synthetic sensitive recovery material"
+    certificate.write_bytes(marker)
+    timestamp = 1750000000000000100
+    os.utime(certificate, ns=(timestamp, timestamp))
+    dump = bundle / "database.dump"
+    dump.write_bytes(b"Synthetic archive")
+    manifest = {"format": 1, "revision": "0015", "database_defaults": ["UTF8", "C", "C", "c", None, None, None],
+                "database_sha256": recovery_bundle.digest(dump), "certificates": recovery_bundle.certificates(files)}
+    (bundle / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    archive = tmp_path / "point.lc-recovery.gpg"
+    command = seal_bundle(bundle, archive, archive_keyrings)
+    original = archive.read_bytes()
+    assert marker not in original
+    invoke(command, os.environ, success=False)
+    assert archive.read_bytes() == original
+    trusted_sha = recovery_bundle.digest(archive)
+
+    unavailable = tmp_path / "unavailable"
+    invoke(unseal_command(archive, unavailable, trusted_sha, public), os.environ, success=False)
+    assert not (unavailable / "manifest.json").exists()
+
+    damaged = tmp_path / "damaged.gpg"
+    damaged.write_bytes(original[:-8])
+    rejected = tmp_path / "rejected"
+    invoke(unseal_command(damaged, rejected, trusted_sha, private), os.environ, success=False)
+    assert not rejected.exists()
+    # A matching catalog digest alone cannot make a truncated OpenPGP stream authentic.
+    invoke(unseal_command(damaged, rejected, recovery_bundle.digest(damaged), private), os.environ, success=False)
+    assert not (rejected / "manifest.json").exists()
+
+    recovered = tmp_path / "recovered"
+    invoke(unseal_command(archive, recovered, trusted_sha, private), os.environ)
+    assert recovery_bundle.verify_bundle(recovered) == manifest
+    restored_file = recovered / "certificates" / name
+    assert restored_file.read_bytes() == marker
+    assert restored_file.stat().st_mtime_ns == certificate.stat().st_mtime_ns
+
+
 @pytest.mark.parametrize("field", ["revision", "database_defaults"])
 def test_incomplete_manifest_is_rejected_before_any_restore_allocation(tmp_path, monkeypatch, field):
     bundle = tmp_path / "bundle"
@@ -136,11 +225,11 @@ def test_incomplete_manifest_is_rejected_before_any_restore_allocation(tmp_path,
     assert not target.exists()
 
 
-def test_paired_backup_and_restore(tmp_path):
+def test_paired_backup_and_restore(tmp_path, archive_keyrings):
     files = tmp_path / "source-files"
     files.mkdir()
     name = f"lc-{uuid4().hex}_20261126_120000_certificate.txt"
-    retained = f"lc-{uuid4().hex}_20261126_120001_certificate.txt"
+    retained = f"lc-{uuid4().hex}_20261126_120001_{uuid4().hex[:8]}_certificate.txt"
     (files / name).write_bytes(b"Synthetic certificate")
     (files / retained).write_bytes(b"Retained synthetic certificate")
     (files / ".lc-cert-unused.tmp").write_bytes(b"unfinished")
@@ -217,6 +306,16 @@ def test_paired_backup_and_restore(tmp_path):
         assert sql(dest, failed_database, "SELECT to_regclass('public.alembic_version') IS NULL") == "t"
         assert (quarantine / "certificates" / name).is_file()
 
+        sealed_seconds = None
+        if archive_keyrings is not None:
+            sealing_started = perf_counter()
+            archive = tmp_path / "paired.lc-recovery.gpg"
+            seal_bundle(bundle, archive, archive_keyrings)
+            decrypted = tmp_path / "decrypted"
+            invoke(unseal_command(archive, decrypted, recovery_bundle.digest(archive), archive_keyrings[0]), os.environ)
+            restore[restore.index("--bundle") + 1] = str(decrypted)
+            sealed_seconds = perf_counter() - sealing_started
+
         started = perf_counter()
         output = invoke(restore, dest)
         restore_seconds = perf_counter() - started
@@ -249,6 +348,7 @@ def test_paired_backup_and_restore(tmp_path):
                 assert request.status_code == 200 and request.json()["hospital"]["id"] == "HOSP-1"
                 download = f"/api/v1/certificates/download/{retained}"
                 assert (await client.get(download)).status_code == 401
+                assert (await client.get(download, headers=retained_auth)).status_code == 403
                 attachment = await client.get(download, headers=admin)
                 assert attachment.status_code == 200 and attachment.content == (files / retained).read_bytes()
                 assert (await client.get(f"/api/v1/certificates/download/{name}", headers=admin)).status_code == 404
@@ -268,18 +368,38 @@ def test_paired_backup_and_restore(tmp_path):
                 assert revoked.status_code == 200
                 assert (await client.get("/api/v1/donors/DON-2", headers=retained_auth)).status_code == 401
                 assert (await client.post("/api/v1/auth/refresh", headers=refresh_headers(retained_refresh))).status_code == 401
-                new_auth, _ = await login(client, "donor", 2)
+                new_auth, new_refresh = await login(client, "donor", 2)
                 assert (await client.get("/api/v1/donors/DON-2", headers=new_auth)).status_code == 200
+                return new_auth, new_refresh
 
         assert sql(dest, database, "SELECT count(*) FROM refresh_tokens WHERE user_id='DON-2' AND revoked_at IS NULL") == "1"
-        asyncio.run(verify_restored_application())
+        new_auth, new_refresh = asyncio.run(verify_restored_application())
         assert sql(dest, database, "SELECT count(*) FROM erasure_files") == "0"
+        revocation = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", str(ROOT / "scripts/revoke_restored_sessions.sql"), "-d"]
+        invoke([*revocation, "source"], source, success=False)
+        sql(dest, database, """INSERT INTO otp_codes (purpose, email, code_hmac, expires_at, attempts, created_at)
+            VALUES ('signup', 'synthetic@example.test', repeat('a', 64), now(), 0, now())""")
+        invoke([*revocation, database], dest)
+        assert sql(dest, database, "SELECT count(*) FROM otp_codes") == "0"
+        assert sql(dest, database, "SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL") == "0"
+
+        async def verify_bulk_revocation():
+            async with recovery_client(restored_url, recovered.parent) as (client, _, _):
+                assert (await client.get("/api/v1/donors/DON-2", headers=new_auth)).status_code == 401
+                request = await client.get("/api/v1/blood-requests/REQ-1", headers=admin)
+                assert request.status_code == 401
+                assert (await client.post("/api/v1/auth/refresh", headers=refresh_headers(new_refresh))).status_code == 401
+                fresh, _ = await login(client, "donor", 2)
+                assert (await client.get("/api/v1/donors/DON-2", headers=fresh)).status_code == 200
+
+        asyncio.run(verify_bulk_revocation())
         source_count = int(sql(source, "source", "SELECT count(*) FROM blood_request_details"))
         restored_count = int(sql(dest, database, "SELECT count(*) FROM blood_request_details"))
         assert (source_count, restored_count) == (2, 1)
         verification_seconds = perf_counter() - check_started
 
         # Tampered content is refused before a destination is allocated.
+        restore[restore.index("--bundle") + 1] = str(bundle)
         restore[-1] = str(tmp_path / "rejected")
         (bundle / "certificates" / name).write_bytes(b"tampered")
         invoke(restore, dest, success=False)
@@ -288,5 +408,6 @@ def test_paired_backup_and_restore(tmp_path):
         print("DR_METRICS " + json.dumps({
             "backup_seconds": round(backup_seconds, 3), "restore_seconds": round(restore_seconds, 3),
             "verification_seconds": round(verification_seconds, 3), "bundle_bytes": bundle_bytes,
+            "encrypt_decrypt_seconds": round(sealed_seconds, 3) if sealed_seconds is not None else None,
             "source_after_backup_requests": source_count, "restored_requests": restored_count,
         }))

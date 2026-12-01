@@ -1,3 +1,4 @@
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from contextlib import asynccontextmanager
@@ -92,6 +93,22 @@ class Database:
         """
         async with self.session() as session:
             yield session
+
+    async def verify_runtime_role(self) -> None:
+        """Reject PostgreSQL bootstrap and migration roles before a deployed process starts."""
+        async with self.engine.connect() as conn:
+            restricted = await conn.scalar(text("""
+                SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+                    AND NOT has_database_privilege(current_database(), 'CREATE')
+                    AND NOT has_schema_privilege('public', 'CREATE')
+                    AND has_table_privilege('public.alembic_version', 'SELECT')
+                    AND NOT has_table_privilege('public.alembic_version', 'INSERT,UPDATE,DELETE,TRUNCATE')
+                FROM pg_catalog.pg_roles WHERE rolname = current_user
+            """))
+        if restricted is not True:
+            raise RuntimeError(
+                "DATABASE_URL must use a restricted LifeConnect runtime role with read-only migration metadata"
+            )
 
     async def close(self) -> None:
         """Close the database engine and all connections."""

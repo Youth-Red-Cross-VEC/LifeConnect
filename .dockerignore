@@ -65,6 +65,8 @@ FIX_LOG.md
 **/*.bak.*
 **/*.backup
 **/*.backup.*
+**/*.lc-recovery.gpg
+**/*.lc-recovery.gpg.*
 **/*.pem
 **/*.key
 **/*.p12

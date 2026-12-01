@@ -48,6 +48,21 @@ def test_an_empty_development_database_is_allowed():
     assert loader.refuse_reason("development", {"admin_details": 0, "donor_details": 0}) is None
 
 
+@pytest.mark.parametrize(("profile", "staging", "url"), [
+    ("production", False, "sqlite+aiosqlite://"),
+    ("staging", False, "postgresql+asyncpg://lifeconnect_runtime@postgres/lifeconnect_staging"),
+    ("development", True, "postgresql+asyncpg://lifeconnect_runtime@postgres/lifeconnect_staging"),
+    ("staging", True, "postgresql+asyncpg://lifeconnect_runtime@postgres/lifeconnect"),
+    ("staging", True, "postgresql+asyncpg://lifeconnect_migrator@postgres/lifeconnect_staging"),
+])
+async def test_unsafe_seed_targets_are_refused_before_connecting(monkeypatch, profile, staging, url):
+    def unsafe_connect(*args, **kwargs):
+        pytest.fail("The loader attempted a connection before refusing the target")
+
+    monkeypatch.setattr(loader, "create_async_engine", unsafe_connect)
+    assert await loader.load(url, "", profile, staging=staging) == 2
+
+
 # ------------------------------------------------------------------ statement splitting
 
 def test_split_statements_respects_quotes_and_comments():

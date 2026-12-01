@@ -138,6 +138,7 @@ def test_the_frontend_build_inputs_are_in_the_context():
     "nested/.env.staging", "nested/export.sql.gz", "nested/archive.dump.gz",
     "nested/records.sqlite", "nested/records.db", "nested/credentials.p12",
     "nested/private.pem", "nested/archive.backup.gz",
+    "nested/point-001.lc-recovery.gpg", "nested/.point-001.lc-recovery.gpg.synthetic.partial",
 ])
 @pytest.mark.parametrize("patterns", [API_PATTERNS, FRONTEND_PATTERNS])
 def test_sensitive_files_are_excluded_from_both_build_contexts(path, patterns):

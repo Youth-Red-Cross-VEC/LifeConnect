@@ -129,9 +129,13 @@ source_db.sql
 !docs/initial_data.sql
 !docs/SyntheticData.sql
 !tests/fixtures/legacy_dump_sample.sql
+!scripts/grant_database_runtime.sql
+!scripts/revoke_restored_sessions.sql
 *.sql.*
 *.dump.*
 *.backup.*
+*.lc-recovery.gpg
+*.lc-recovery.gpg.*
 *.bak.*
 *.p12
 *.pfx
