@@ -45,7 +45,6 @@ jobs:
     env:
       LC_RATE_TEST_REDIS_URL: redis://127.0.0.1:16379/0
       LC_REDIS_TEST_SERVER: /usr/bin/redis-server
-      LC_TEST_MAILPIT: ${{ runner.temp }}/mailpit
       # Enables the Postgres variants of the migration and advisory-lock tests.
       MIGRATION_TEST_DATABASE_URL: postgresql+asyncpg://lifeconnect:ci-only-password@127.0.0.1:5432/lifeconnect_migration_test
       LC_AUTH_TEST_POSTGRES_URL: postgresql+asyncpg://lifeconnect:ci-only-password@127.0.0.1:5432/lifeconnect_auth_test
@@ -73,7 +72,9 @@ jobs:
             https://github.com/axllent/mailpit/releases/download/v1.34.0/mailpit-linux-amd64.tar.gz
           echo "af236b42f171b1c74f0ac5ff444f44d36f2f2ecc0134f5a2f1d4e307e56a0d2c  $RUNNER_TEMP/mailpit.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/mailpit.tar.gz" -C "$RUNNER_TEMP" mailpit
-          chmod 700 "$LC_TEST_MAILPIT"
+          chmod 700 "$RUNNER_TEMP/mailpit"
+      - name: Export Mailpit path for backend tests
+        run: echo "LC_TEST_MAILPIT=$RUNNER_TEMP/mailpit" >> "$GITHUB_ENV"
       - name: Create a separate disposable authentication database
         run: |
           python - <<'PY'
