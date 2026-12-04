@@ -1,5 +1,8 @@
 """Resolve the certificate recipient and record SMTP acceptance under the donor lock."""
+import hashlib
+import json
 import logging
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -12,6 +15,43 @@ from app.services.email_service import EmailService
 from app.services.erasure_service import lock_donor
 
 logger = logging.getLogger(__name__)
+
+
+def certificate_operation_key(
+    donor: str, request: str | None, date: str, location: str, reissue: UUID | None = None
+) -> str:
+    details = [] if request else [date, location]
+    encoded = json.dumps([donor, request, details, str(reissue) if reissue else None])
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+async def reserve_certificate(
+    session: AsyncSession,
+    service: CertificateService,
+    admin_id: str,
+    identity: tuple[str, str | None, str, str],
+    reissue: UUID | None = None,
+) -> tuple[str, bool]:
+    """Call with the donor locked. The unique index also enforces operation identity."""
+    key = certificate_operation_key(*identity, reissue=reissue)
+    filename = await session.scalar(
+        select(AdminAuditLog.entity_id).where(AdminAuditLog.operation_key == key)
+    )
+    if filename is not None:
+        return filename, False
+    filename = service.reserve_filename()
+    session.add(
+        AdminAuditLog(
+            admin_id=admin_id,
+            action="certificate.reserve",
+            entity_type="certificate",
+            entity_id=filename,
+            detail=f"donor_id={identity[0]}",
+            operation_key=key,
+        )
+    )
+    await session.flush()
+    return filename, True
 
 
 async def certificate_owner(session: AsyncSession, filename: str) -> str | None:

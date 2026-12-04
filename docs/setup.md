@@ -11,8 +11,8 @@ Ensure that the following are installed on your system:
 
 - **Python 3.11+** (the Docker image and `pyproject.toml` both target 3.11)
 - **uv**: Fast Python package installer and resolver.
-- **Node.js (v18+) and npm**: For running the frontend.
-- **PostgreSQL 14+**: required. The quickest way is the loopback-only dev override (set `POSTGRES_PASSWORD`
+- **Node.js 24 LTS and npm**: For running the frontend.
+- **PostgreSQL 16**: required. The quickest way is the loopback-only dev override (set `POSTGRES_PASSWORD`
   in `.env` first; see "Docker deployment" below):
   `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres`. SQLite is not a supported
   database for the app (it is only used by the automated tests).
@@ -203,7 +203,7 @@ lc_compose exec -T postgres sh -ec 'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRE
   < scripts/grant_database_runtime.sql
 ```
 
-Expect head `0015` for this revision. The app uses pool pre-ping and recycling, with 5-second PostgreSQL connection and 30-second command timeouts. Budget connection capacity for each process and for migration, backup and operations clients. If a migration fails, keep writers stopped, record the current revision and compare it with the recovery point. Test the prior image against the actual resulting schema. Use an approved downgrade only after proving compatibility and acceptable data loss on a restored copy. Otherwise restore the coordinated database and certificate recovery point and reconcile later writes and erasures before resuming traffic. Avoid automatic downgrade as a recovery response.
+Expect head `0017` for this revision. The app uses pool pre-ping and recycling, with 5-second PostgreSQL connection and 30-second command timeouts. Budget connection capacity for each process and for migration, backup and operations clients. If a migration fails, keep writers stopped, record the current revision and compare it with the recovery point. Test the prior image against the actual resulting schema. Use an approved downgrade only after proving compatibility and acceptable data loss on a restored copy. Otherwise restore the coordinated database and certificate recovery point and reconcile later writes and erasures before resuming traffic. Avoid automatic downgrade as a recovery response.
 
 #### Provider verification
 
@@ -338,7 +338,7 @@ lc_phase6 ps
 lc_phase6 down
 ```
 
-Expect Python 3.11, PostgreSQL 16, `PONG`, Alembic revision `0015`, a healthy HTTPS response and the scheduler shutdown and database-close events. Use the actual scratch certificate path in the probe. Keep the verification volumes until any persistence or restore checks finish. Compose project names alone do not isolate this stack's fixed container names, subnet and host ports, so run the check on a dedicated host or VM.
+Expect Python 3.11, PostgreSQL 16, `PONG`, Alembic revision `0017`, a healthy HTTPS response and the scheduler shutdown and database-close events. Use the actual scratch certificate path in the probe. Keep the verification volumes until any persistence or restore checks finish. Compose project names alone do not isolate this stack's fixed container names, subnet and host ports, so run the check on a dedicated host or VM.
 
 ### Sessions, passwords and accounts
 
@@ -348,8 +348,12 @@ Revision `0015` adds `donor_details.availability_paused` to keep explicit donor 
   without a valid access token). HTTPS deployments use the host-only `__Host-lc_refresh_token` cookie
   with Path=/, Secure, HttpOnly and SameSite=Strict. Development uses the auth-path cookie. On rollout,
   HTTPS users must sign in once to obtain the new cookie. Non-browser clients without an Origin must send
-  `Content-Type: application/json` on cookie-bearing refresh and logout. Access tokens are held in browser memory. An access token stays valid until it expires
-  (`ACCESS_TOKEN_EXPIRE_MINUTES`, 15 by default), so log out on shared computers. The
+  `Content-Type: application/json` on cookie-bearing refresh and logout. Access tokens are held in browser memory.
+  Login and refresh bind each new access token to its server-side session. Confirmed logout immediately
+  invalidates that session's access and refresh tokens, including tokens issued before rotation.
+  Access tokens issued before this rollout retain their existing expiry and account-level checks.
+  If logout cannot be confirmed, the browser records a pending logout and retries before another login.
+  Revocation takes effect once the server commits logout. The
   donor dashboard has a **Log out** button.
 - **Revocation.** A successful password reset, and deactivating an admin or donor, revoke **all** of that account's
   refresh sessions. A refresh token can be spent only once even if two requests race (the second one revokes the
@@ -436,7 +440,11 @@ Mount the same private certificate volume at `/code/app/static/images/certificat
 
 The backend ships the blank template at `app/static/images/certificate_templates/template1.png`. Keep it in sync with the frontend's blank copy. Generated files remain private. If the template is missing or unreadable the service produces a plain PNG. Without Pillow it produces UTF-8 text with the same donation details.
 
-A new certificate appears in the admin API after its generation record commits. Following a failed commit, an unreferenced file can remain on the private volume until the existing certificate retention job removes it. A pending deletion immediately hides the file after commit. The scheduler retries if physical removal fails. Investigate persistently pending entries before touching the volume, particularly files with unexpected links. Observe both the generated output and the scheduler's cleanup logs during deployment verification.
+A new certificate appears in the admin API after its generation record commits. Revision `0017` reserves the operation and filename before rendering. A request-linked operation is identified by its donor/request pair, so edits to rendering details retain the original receipt until an explicit reissue. A certificate without a request is identified by donor, effective donation date and location. Successful email cleanup removes the file while retaining the receipt and delivery status. An authorized administrator can request an explicit reissue with a new UUID in `reissue_id`. Reuse that UUID when retrying the reissue. Reservations introduced by 0017 cover operations created after that upgrade. Historical audit records lack enough operation fields to reconstruct their original identity.
+
+An interrupted render can resume at its reserved filename. A pending deletion immediately hides the file after commit. The scheduler retries physical removal failures. Investigate persistently pending entries before touching the volume, particularly files with unexpected links. Observe both generated output and scheduler cleanup during deployment verification.
+
+Identical validated public blood requests within two minutes reuse the initial receipt and notification intent. The server serializes submissions at the hospital row until the transaction commits. Different details or submissions after that window create a new request. The reCAPTCHA token is excluded from duplicate identity.
 
 Administrators can preview and download retained files in certificate management. Choose generation without email to review a file first. The management email action requires the original donor ID and uses the donor's registered address. Queueing acknowledges the application task. Relay acceptance is recorded in the restricted audit log and normally triggers file removal. Neither outcome confirms inbox delivery. If text exceeds the template fields, the service uses the plain layout with wrapped text.
 

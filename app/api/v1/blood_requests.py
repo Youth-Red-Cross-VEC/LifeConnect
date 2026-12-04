@@ -5,32 +5,30 @@ Public endpoints for creating blood requests.
 Admin endpoints for managing request lifecycle.
 """
 
-import logging
-from pathlib import Path
-
 from fastapi import Path as ApiPath
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Query, BackgroundTasks
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List, Optional
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from app.services.certificate_delivery import deliver_certificate
+from app.models.mail_delivery import MailDelivery
+from app.services.mail_outbox import enqueue, finish, wake
+from app.services.certificate_delivery import reserve_certificate
+from app.services.certificate_service import get_certificate_service
 from app.core.database import get_db
 from app.config import get_settings
 from app.repositories.blood_request import BloodRequestRepository
 from app.repositories.hospital import HospitalRepository
 from app.repositories.donor import DonorRepository
 from app.repositories.admin import AdminRepository
-from app.services.email_service import EmailService
-from app.services.certificate_service import get_certificate_service
 from app.schemas.blood_request import (
     BloodRequestCreate,
     BloodRequestClose,
     BloodRequestResponse,
     BloodRequestListResponse,
 )
-from app.schemas.common import MessageResponse
+from app.schemas.common import MessageResponse, RequestStats
 from app.models.blood_request import BloodRequestDetails, ResponseDetails
 from app.utils import generate_request_id, generate_response_id
 from app.core.exceptions import not_found_exception, bad_request_exception
@@ -42,8 +40,6 @@ from app.api.auth.router import enforce_recaptcha
 from app.core.rate_limiter import limiter
 from app.utils.dates import utcnow
 
-logger = logging.getLogger(__name__)
-
 router = APIRouter(prefix="/blood-requests", tags=["Blood Requests"])
 
 REQUEST_PAGE_HEADERS = {
@@ -54,50 +50,11 @@ REQUEST_PAGE_HEADERS = {
 }
 
 
-async def _send_donation_certificates(
-    sessions: async_sessionmaker[AsyncSession], donor_ids: list[str], donation_date: str, location: str, response_id: str, admin_id: str,
-) -> None:
-    """Generate and email one certificate per donor after a close (best effort)."""
-    cert_service = get_certificate_service()
-    email_service = EmailService(get_settings())
-    all_sent = True
-    for donor_id in donor_ids:
-        try:
-            async with sessions.begin() as session:
-                donor = await lock_donor(session, donor_id)
-                if donor is None:
-                    all_sent = False
-                    continue
-                path = await cert_service.generate_certificate(
-                    donor_name=donor.name, donation_date=donation_date,
-                    blood_group=donor.blood_group, location=location,
-                )
-                filename = Path(path).name
-                record_admin_action(session, admin_id, "certificate.generate", "certificate",
-                                    filename, detail=f"donor_id={donor_id}")
-            sent = await deliver_certificate(email_service, cert_service, sessions,
-                                             donor_id, admin_id, filename)
-            all_sent = all_sent and sent
-        except Exception as e:
-            all_sent = False
-            logger.error("Donation certificate delivery failed: %s", type(e).__name__)
-    async with sessions.begin() as session:
-        await BloodRequestRepository(session).update_response(
-            response_id, certificate_status="Sent" if all_sent else "Failed"
-        )
-
-
 def _status_changed() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail="This request was changed by someone else while you were working on it; reload and try again",
     )
-
-
-def _patient_initials(name: str) -> str:
-    """Return initials only for donor broadcast emails (for example ``R. K.``)."""
-    parts = [part for part in name.split() if part]
-    return " ".join(f"{part[0].upper()}." for part in parts) or "Patient"
 
 
 @router.post("/", response_model=BloodRequestResponse, status_code=status.HTTP_201_CREATED)
@@ -122,9 +79,23 @@ async def create_blood_request(
     hospital_repo = HospitalRepository(session)
 
     # Verify hospital exists
-    hospital = await hospital_repo.get_by_id(data.hospital_id)
+    # Serialize submissions at this hospital until the request and mail intent commit.
+    hospital = await hospital_repo.get_by_id(data.hospital_id, for_update=True)
     if not hospital:
         raise not_found_exception("Hospital", data.hospital_id)
+
+    duplicate = await request_repo.recent_submission(
+        data.model_dump(exclude={"recaptcha_token"}), utcnow() - timedelta(minutes=2)
+    )
+    if duplicate:
+        receipt = BloodRequestResponse.model_validate(duplicate)
+        return receipt.model_copy(
+            update={
+                "status": BloodRequestStatus.PENDING.value,
+                "approved_admin_id": None,
+                "closed_admin_id": None,
+            }
+        )
 
     # Create response details (initially empty)
     response = ResponseDetails(
@@ -153,25 +124,20 @@ async def create_blood_request(
 
     await request_repo.create(new_request, response)
 
-    # Notify admins in background
-    settings = get_settings()
-    email_service = EmailService(settings)
-    admin_repo = AdminRepository(session)
-    admins = await admin_repo.get_all_active()
-    admin_emails = [a.email for a in admins]
-
-    if admin_emails:
-        background_tasks.add_task(
-            email_service.notify_admins_new_request,
-            admin_emails,
+    admins = await AdminRepository(session).get_all_active(
+        limit=get_settings().ADMIN_NOTIFY_MAX_RECIPIENTS
+    )
+    if admins:
+        job = await enqueue(
+            session,
+            "admins",
+            f"admins:{new_request.id}",
             {
-                "patient_name": data.patient_name,
-                "blood_group": data.blood_group,
-                "hospital_name": hospital.hospital_name,
-                "units_required": data.units_required,
-                "due_date": str(data.due_date),
+                "request": new_request.id,
+                "admins": [a.id for a in admins[: get_settings().ADMIN_NOTIFY_MAX_RECIPIENTS]],
             },
         )
+        wake(background_tasks, session, job)
 
     return BloodRequestResponse.model_validate(new_request)
 
@@ -288,7 +254,6 @@ async def approve_blood_request(
 
     request_repo = BloodRequestRepository(session)
     donor_repo = DonorRepository(session)
-    hospital_repo = HospitalRepository(session)
 
     blood_request = await request_repo.get_by_id(request_id)
     if not blood_request:
@@ -308,34 +273,17 @@ async def approve_blood_request(
     ):
         raise _status_changed()
 
-    # Notify matching donors. All messages go out over one SMTP connection in a single background
-    # task, rather than one connection per donor.
+    # Each recipient has an independently recoverable delivery.
     if send_emails:
         donors = await donor_repo.get_active_by_blood_group(blood_request.blood_group)
-        hospital = await hospital_repo.get_by_id(blood_request.hospital_id)
-
-        email_service = EmailService(get_settings())
-        messages = [
-            email_service.build_blood_request_notification(
-                donor_email=donor.email,
-                donor_name=donor.name,
-                blood_group=blood_request.blood_group,
-                patient_name=_patient_initials(blood_request.patient_name),
-                hospital_name=blood_request.hospital_name,
-                hospital_address=hospital.hospital_address if hospital else "",
-                contact_number=(
-                    blood_request.contact_number if get_settings().NOTIFY_INCLUDE_CONTACT else None
-                ),
-                due_date=str(blood_request.due_date),
-                attendant_name=blood_request.attendant_name or "",
-                units_required=blood_request.units_required,
-                request_reason=blood_request.request_reason or "",
-                patient_age=blood_request.patient_age,
+        for donor in donors:
+            job = await enqueue(
+                session,
+                "donor",
+                f"notify:{request_id}:{donor.id}",
+                {"request": request_id, "donor": donor.id},
             )
-            for donor in donors
-        ]
-        if messages:
-            background_tasks.add_task(email_service.send_many, messages)
+            wake(background_tasks, session, job)
     else:
         donors = []
 
@@ -461,22 +409,44 @@ async def close_blood_request(
     )
 
     if data.send_certificates and donor_ids:
-        background_tasks.add_task(
-            _send_donation_certificates,
-            sessions=async_sessionmaker(session.bind),
-            donor_ids=donor_ids,
-            donation_date=data.donation_date.isoformat(),
-            location=blood_request.hospital_name,
-            response_id=blood_request.response_id,
-            admin_id=admin_id,
-        )
+        deliveries = []
+        for donor_id in donor_ids:
+            filename, _ = await reserve_certificate(
+                session,
+                get_certificate_service(),
+                admin_id,
+                (donor_id, request_id, data.donation_date.isoformat(), blood_request.hospital_name),
+            )
+            job = await enqueue(
+                session,
+                "certificate",
+                f"cert:{filename}",
+                {
+                    "request": request_id,
+                    "donor": donor_id,
+                    "admin": admin_id,
+                    "reserved_filename": filename,
+                },
+                group=blood_request.response_id,
+            )
+            delivery = await session.get(MailDelivery, job, with_for_update=True)
+            if delivery is None:
+                raise RuntimeError("Certificate delivery intent was not persisted")
+            delivery.group_id = blood_request.response_id
+            deliveries.append(delivery)
+        await session.flush()
+        for delivery in deliveries:
+            if delivery.state == "pending":
+                wake(background_tasks, session, delivery.id)
+            elif delivery.state != "sending":
+                await finish(session, delivery, delivery.state)
 
     return MessageResponse(
         message=f"Blood request {request_id} closed. {len(donor_ids)} donors recorded."
     )
 
 
-@router.get("/stats/summary")
+@router.get("/stats/summary", response_model=RequestStats)
 async def get_request_stats(
     session: AsyncSession = Depends(get_db, scope="function"),
     current_admin = Depends(get_current_admin),

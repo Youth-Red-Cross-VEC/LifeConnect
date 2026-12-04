@@ -78,3 +78,37 @@ async def test_untracked_signed_refresh_token_is_rejected_and_revokes_user_sessi
     rejected = await client.post(REFRESH, headers=cookie_headers(forged))
     assert rejected.status_code == 401
     assert (await client.post(REFRESH, headers=cookie_headers(live))).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_retry_logout_after_rotation_and_lost_response(client, test_session):
+    await insert_donor(test_session)
+    _, parent = await _login(client)
+    rotated = await client.post(REFRESH, headers=cookie_headers(parent))
+    child = refresh_cookie(rotated)
+    for _ in range(2):
+        reply = await client.post(LOGOUT, headers=cookie_headers(parent))
+        assert reply.status_code == 200
+        assert "no-store" in reply.headers["cache-control"].split(", ")
+    assert (await client.post(REFRESH, headers=cookie_headers(child))).status_code == 401
+
+
+async def test_logout_invalidates_access_only_for_its_session(client, test_session):
+    donor = await insert_donor(test_session)
+    first, cookie = await _login(client)
+    other, _ = await _login(client)
+    rotated = await client.post(REFRESH, headers=cookie_headers(cookie))
+    assert rotated.status_code == 200
+    profile = f"/api/v1/donors/{donor.id}"
+
+    async def profile_status(login):
+        headers = {"Authorization": "Bearer " + login["access_token"]}
+        return (await client.get(profile, headers=headers)).status_code
+
+    assert await profile_status(first) == 200
+    assert (
+        await client.post(LOGOUT, headers=cookie_headers(refresh_cookie(rotated)))
+    ).status_code == 200
+    assert await profile_status(first) == 401
+    assert await profile_status(rotated.json()) == 401
+    assert await profile_status(other) == 200

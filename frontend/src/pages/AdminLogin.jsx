@@ -4,7 +4,7 @@ import { loginDestination } from "../services/loginDestination";
 import { useState, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useGoogleReCaptcha } from "react-google-recaptcha-v3";
-import { api, logout, setToken, setUserType, setUserId, setUsername } from "../services/api";
+import { api, logout, logoutPending as hasPendingLogout, setToken, setUserType, setUserId, setUsername } from "../services/api";
 
 const recaptchaConfigured = Boolean(import.meta.env.VITE_RECAPTCHA_SITE_KEY);
 
@@ -459,7 +459,7 @@ const AdminLogin = () => {
       {/* Form Container */}
       <div className="container">
         {error && <div role="alert" className="error-alert">{error}</div>}
-        {reason === "logout-unconfirmed" && <>
+        {(reason === "logout-unconfirmed" || hasPendingLogout()) && <>
           <p role="alert">Local sign-in details were cleared, but server sign-out could not be confirmed.</p>
           <button type="button" className="ghost-btn" disabled={logoutPending || isLoading} onClick={retryLogout}>
             {logoutPending ? "Signing out..." : "Retry sign-out"}

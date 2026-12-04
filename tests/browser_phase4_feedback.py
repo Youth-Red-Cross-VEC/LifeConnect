@@ -104,7 +104,10 @@ async def test_donor_query_history_retry_ownership_and_refresh_after_submission(
     await insert_donor(test_session, 2)
     other = await donor_login(client, 2)
     own = await donor_login(client)
-    for headers, text in ((other, "A different donor’s private question"), (own, "My earlier question about eligibility")):
+    for headers, text in (
+        (other, "A different donorâ€™s private question"),
+        (own, "My earlier question about eligibility"),
+    ):
         response = await client.post("/api/v1/queries/", headers=headers, json={
             "user_name": "Synthetic Donor", "user_email": "shared@example.com", "user_query": text,
         })
@@ -130,7 +133,9 @@ async def test_donor_query_history_retry_ownership_and_refresh_after_submission(
         await expect(history.get_by_role("alert")).to_contain_text("Query history temporarily unavailable")
         await history.get_by_role("button", name="Try again").click()
         await expect(history.get_by_text("My earlier question about eligibility", exact=True)).to_be_visible()
-        await expect(history.get_by_text("A different donor’s private question", exact=True)).to_have_count(0)
+        await expect(
+            history.get_by_text("A different donorâ€™s private question", exact=True)
+        ).to_have_count(0)
         await page.get_by_label("Your Name", exact=True).fill("Synthetic Donor")
         await page.get_by_label("Your Email", exact=True).fill("shared@example.com")
         await page.get_by_label("Your Query", exact=True).fill("Please tell me about the next event")
@@ -211,7 +216,7 @@ async def test_blood_bank_loading_safe_retry_and_real_results(client, test_sessi
             await expect(page.get_by_role("cell", name="600001")).to_be_visible()
             await page.get_by_role("textbox", name="Search blood banks").fill("Chennai")
             await expect(page.get_by_role("cell", name="Example General Hospital")).to_be_visible()
-            assert len(calls) == 2
+            assert len(calls) == 3
             await page.get_by_role("textbox", name="Search blood banks").fill("Different city")
             await expect(page.get_by_text("No blood banks found.")).to_be_visible()
         finally:

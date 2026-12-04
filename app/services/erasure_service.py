@@ -56,13 +56,16 @@ async def erase_donor(session: AsyncSession, donor: DonorDetail) -> None:
     ))).all()
     # Sending an existing certificate to an address does not establish that the
     # recipient is the donor identified on the certificate.
-    filenames = {entry.entity_id for entry in certificates
-                 if entry.action == "certificate.generate" and entry.entity_id}
+    filenames = {
+        entry.entity_id
+        for entry in certificates
+        if entry.action in {"certificate.reserve", "certificate.generate"} and entry.entity_id
+    }
     for filename in sorted(filenames):
         if await session.get(ErasureFile, filename) is None:
             session.add(ErasureFile(filename=filename))
     for entry in certificates:
-        entry.entity_id = entry.detail = None
+        entry.entity_id = entry.detail = entry.operation_key = None
     if filenames:
         await session.execute(update(AdminAuditLog).where(
             AdminAuditLog.entity_type == "certificate", AdminAuditLog.entity_id.in_(filenames),

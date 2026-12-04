@@ -37,6 +37,103 @@ def cert_service(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_retry_returns_receipt_after_mail_cleanup(
+    admin_client, test_session, fake_email, cert_service
+):
+    from uuid import uuid4
+
+    await insert_donor(test_session)
+    path = "/api/v1/certificates/generate"
+    body = {"donor_id": "DON-1", "donation_date": "2026-01-15", "location": "Example"}
+    original = await admin_client.post(path, json=body)
+    assert original.status_code == 201
+    filename = original.json()["filename"]
+    assert await cert_service.get_certificate(filename) is None
+    retry = await admin_client.post(path, json=body)
+    assert retry.json()["filename"] == filename
+    assert retry.json()["email_sent"] is True
+    assert len(fake_email.sent) == 1
+    reissue = {**body, "reissue_id": str(uuid4()), "send_email": False}
+    second = await admin_client.post(path, json=reissue)
+    assert second.status_code == 201 and second.json()["filename"] != filename
+    repeated = await admin_client.post(path, json=reissue)
+    assert repeated.json()["filename"] == second.json()["filename"]
+    assert await cert_service.get_certificate(second.json()["filename"]) is not None
+
+
+async def test_failed_render_recovers_reserved_filename(
+    admin_client, test_session, cert_service, monkeypatch
+):
+    from sqlalchemy import select
+
+    from app.models.audit import AdminAuditLog
+
+    await insert_donor(test_session)
+    body = {"donor_id": "DON-1", "donation_date": "2026-01-15", "send_email": False}
+
+    async def fail(*args, **kwargs):
+        raise OSError("Synthetic storage interruption")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cert_service, "render_reserved", fail)
+        failed = await admin_client.post("/api/v1/certificates/generate", json=body)
+        assert failed.status_code == 500
+        assert "Synthetic storage" not in failed.text
+    reservation = await test_session.scalar(
+        select(AdminAuditLog.entity_id).where(AdminAuditLog.action == "certificate.reserve")
+    )
+    assert reservation
+    assert await cert_service.list_certificates() == []
+    recovered = await admin_client.post("/api/v1/certificates/generate", json=body)
+    assert recovered.status_code == 201
+    assert recovered.json()["filename"] == reservation
+    assert await cert_service.get_certificate(reservation)
+
+
+async def test_postgres_concurrent_generation_has_one_receipt(
+    postgres_security_engine, cert_service, monkeypatch
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    from httpx import ASGITransport
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.api.auth.deps import get_current_admin
+    from app.core.database import get_db
+    from app.models.base import Base
+
+    sessions = async_sessionmaker(postgres_security_engine, expire_on_commit=False)
+    async with postgres_security_engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    async with sessions() as session:
+        await insert_donor(session)
+
+    async def database():
+        async with sessions() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    async def administrator():
+        return SimpleNamespace(id="ADM-fixture")
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, database)
+    monkeypatch.setitem(app.dependency_overrides, get_current_admin, administrator)
+    body = {"donor_id": "DON-1", "donation_date": "2026-01-15", "send_email": False}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as visitor:
+        replies = await asyncio.gather(
+            *(visitor.post("/api/v1/certificates/generate", json=body) for _ in range(2))
+        )
+    assert all(reply.status_code == 201 for reply in replies)
+    assert replies[0].json()["filename"] == replies[1].json()["filename"]
+    assert len(await cert_service.list_certificates()) == 1
+
+
+@pytest.mark.asyncio
 async def test_generate_uses_donor_record_not_client_identity(
     admin_client: AsyncClient, test_session, fake_email, cert_service
 ):
@@ -85,6 +182,19 @@ async def test_generate_takes_location_from_request_when_given(
     )
     assert response.status_code == 201, response.text
     assert fake_email.sent == [("Donor1 Test", "donor1@example.com")]
+    retry = await admin_client.post(
+        "/api/v1/certificates/generate",
+        json={
+            "donor_id": "DON-1",
+            "request_id": "REQ-1",
+            "donation_date": "2026-01-16",
+            "location": "Corrected location",
+            "send_email": False,
+        },
+    )
+    assert retry.status_code == 201
+    assert retry.json()["filename"] == response.json()["filename"]
+    assert len(fake_email.sent) == 1
 
 
 @pytest.mark.asyncio
@@ -167,9 +277,14 @@ async def test_certificate_download_uses_verified_bytes_and_headers(admin_client
     await insert_donor(test_session)
     for image in (True, False):
         monkeypatch.setattr(module, "PILLOW_AVAILABLE", image)
-        generated = await admin_client.post("/api/v1/certificates/generate", json={
-            "donor_id": "DON-1", "donation_date": "2026-01-15", "send_email": False,
-        })
+        generated = await admin_client.post(
+            "/api/v1/certificates/generate",
+            json={
+                "donor_id": "DON-1",
+                "donation_date": "2026-01-15" if image else "2026-01-16",
+                "send_email": False,
+            },
+        )
         assert generated.status_code == 201
         name = generated.json()["filename"]
         assert "donor" not in name.lower()
@@ -187,6 +302,7 @@ async def test_certificate_download_uses_verified_bytes_and_headers(admin_client
 
 async def test_unsafe_entries_cannot_be_delivered_or_delete_another_file(admin_client, cert_service, tmp_path):
     import os
+
     from app.services.certificate_service import MAX_CERTIFICATE_BYTES, read_certificate_bytes
     cert_service.output_dir.mkdir()
     name = "legacy_20260101_100000_certificate.txt"
@@ -208,6 +324,7 @@ async def test_unsafe_entries_cannot_be_delivered_or_delete_another_file(admin_c
 
 async def test_generation_collision_preserves_original(cert_service, monkeypatch):
     from pathlib import Path
+
     from app.services import certificate_service as module
     monkeypatch.setattr(module, "_new_filename", lambda ext: "fixed_20260101_100000_certificate." + ext)
     first = Path(await cert_service.generate_certificate("Donor One", "Today", "A+", "Hospital"))
@@ -243,9 +360,10 @@ async def test_certificate_delivery_matches_owner_and_deduplicates_after_cleanup
     assert len(fake_email.sent) == 1
 
 async def test_certificate_storage_visibility_and_deletion_retry(admin_client, test_session, cert_service, monkeypatch):
+    from pathlib import Path
+
     from app.models.privacy import ErasureFile
     from app.services.certificate_service import read_certificate_bytes
-    from pathlib import Path
 
     await insert_donor(test_session, 1)
     unowned = Path(await cert_service.generate_certificate("Synthetic", "2026-11-24", "O+", "Test Hospital"))

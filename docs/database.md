@@ -29,6 +29,7 @@ transitions are defined in `app/core/request_status.py`.
 | id | INTEGER | no | primary key |
 | admin_id | VARCHAR(36) | no | indexed |
 | action | VARCHAR(50) | no | indexed |
+| operation_key | VARCHAR(64) | yes | unique |
 | entity_type | VARCHAR(30) | no |  |
 | entity_id | VARCHAR(100) | yes |  |
 | detail | VARCHAR(255) | yes |  |
@@ -163,6 +164,20 @@ Check constraints: `ck_erasure_request_status`
 | landmark | VARCHAR(100) | yes |  |
 | created_at | DATETIME | no |  |
 | updated_at | DATETIME | yes |  |
+
+## `mail_deliveries`
+
+| Column | Type | Nullable | Notes |
+| ------ | ---- | -------- | ----- |
+| id | VARCHAR(36) | no | primary key |
+| operation | VARCHAR(200) | no | unique |
+| kind | VARCHAR(20) | no |  |
+| refs | JSON | no |  |
+| review_id | VARCHAR(36) | yes |  |
+| group_id | VARCHAR(36) | yes | indexed |
+| state | VARCHAR(16) | no |  |
+| attempts | INTEGER | no |  |
+| due | DATETIME | no |  |
 
 ## `otp_codes`
 

@@ -88,7 +88,7 @@ export function createHttpClient({
 
   // The browser sends the HttpOnly refresh cookie; JavaScript never sees its value.
   function refreshSession() {
-    if (logoutInFlight) return Promise.resolve(false);
+    if (logoutInFlight || session.logoutPending()) return Promise.resolve(false);
     if (!refreshInFlight) {
       const originalToken = session.getToken();
       const originalId = session.getUserId();
@@ -100,7 +100,7 @@ export function createHttpClient({
         if (!res.ok) return false;
         const data = await res.json();
         signal.throwIfAborted();
-        if (logoutInFlight || session.getToken() !== originalToken || !data?.access_token
+        if (logoutInFlight || session.logoutPending() || session.getToken() !== originalToken || !data?.access_token
           || !["donor", "admin"].includes(data.user_type)) return false;
         if (originalToken && ((originalId && originalId !== data.user_id)
           || (originalType && originalType !== data.user_type))) return false;
@@ -122,6 +122,9 @@ export function createHttpClient({
 
   async function requestOnce(endpoint, options, redirectOn401) {
     const { responseType, _retried, ...fetchOptions } = options;
+    const isLogin = /\/auth\/(donor|admin)\/login(?:\?|$)/.test(endpoint);
+    if (isLogin && session.logoutPending()) await logout();
+    fetchOptions.signal.throwIfAborted();
     const token = session.getToken();
     const accountId = session.getUserId();
     const accountType = session.getUserType();
@@ -151,7 +154,6 @@ export function createHttpClient({
     // An authenticated call was rejected: the access token expired. Refresh once and replay.
     // A 401 with NO token is just an answer (e.g. a wrong password at login), not an expired
     // session, so it must not clear anything or redirect.
-    const isLogin = /\/auth\/(donor|admin)\/login(?:\?|$)/.test(endpoint);
     if (response.status === 401 && token && !isLogin) {
       if (logoutInFlight || !session.getToken()) return undefined;
       if (!sameAccount()) return undefined;
@@ -186,14 +188,18 @@ export function createHttpClient({
     session.clear();
     // Let any outstanding rotation set its cookie before revoking that chain.
     logoutInFlight = (async () => {
+      session.markLogoutPending();
       await refreshInFlight;
-      const res = await withinDeadline(undefined, signal => fetchImpl(`${baseUrl}/api/v1/auth/logout`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        signal,
-      }));
-      if (!res.ok) throw new ApiError("Unable to confirm server sign-out. Please retry.", res.status);
+      await withinDeadline(undefined, async signal => {
+        const reply = await fetchImpl(`${baseUrl}/api/v1/auth/logout`, {
+          method: "POST", credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          signal, redirect: "error",
+        });
+        if (reply.ok && (await reply.json())?.message === "Logged out") return reply;
+        throw new ApiError("Unable to confirm server sign-out. Please retry.", reply.status);
+      });
+      session.confirmLogout();
     })().finally(() => {
       session.clear();
       logoutInFlight = null;

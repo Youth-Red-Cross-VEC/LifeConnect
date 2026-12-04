@@ -184,8 +184,10 @@ async def test_close_validates_both_buttons_preserves_conflict_input_and_records
     await insert_donor(test_session)
     await insert_request(test_session, status=status)
     await login(client, "admin")
-    certificates = AsyncMock()
-    monkeypatch.setattr(import_module("app.api.v1.blood_requests"), "_send_donation_certificates", certificates)
+    certificates = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        import_module("app.services.mail_outbox"), "deliver_certificate", certificates
+    )
     serve = browser_route(client, "/api/v1/blood-requests/", [])
     posts = []
     started, release = asyncio.Event(), asyncio.Event()
@@ -232,7 +234,7 @@ async def test_close_validates_both_buttons_preserves_conflict_input_and_records
             await expect(page.get_by_text(empty, exact=True)).to_be_visible()
             assert len(posts) == 2 and posts[-1]["send_certificates"] is True
             assert (await test_session.get(DonorDetail, "DON-1")).number_of_times_donated == 1
-            assert (await test_session.get(ResponseDetails, "RESP-1")).certificate_status == "Pending"
+            assert (await test_session.get(ResponseDetails, "RESP-1")).certificate_status == "Sent"
             certificates.assert_awaited_once()
         finally:
             release.set()

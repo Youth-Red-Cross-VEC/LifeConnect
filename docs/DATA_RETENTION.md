@@ -14,6 +14,7 @@ implemented in code today.
 | Blood requests (patient name, age, contact) | `blood_request_details`, `response_details` | Yes (patient data) | Kept indefinitely | Anonymize patient name, age and contact 12 months after the request is closed, declined or expired |
 | Support queries | `query_table` | Yes (contact and free text) | Owned queries are removed on approved donor erasure. Anonymous and legacy queries need separate identity verification. | 24 months after resolution |
 | Admin audit trail | `admin_audit_log` | Admin identifiers and operational metadata. Legacy certificate filenames can contain names. | Kept indefinitely. Approved erasure redacts matching donor identifiers and certificate filenames while preserving event history. | 24 months |
+| Mail delivery records | `mail_deliveries` | Business object references, operation digest, attempts and relay outcome | Accepted and cancelled jobs clear their object references. Other records remain for reconciliation. Ledger expiry requires owner approval. | Mail operations and privacy owner |
 | One-time codes | `otp_codes` | Hashed codes + email | **Enforced:** expire after `OTP_TTL_SECONDS` (default 10 min) and are purged daily | n/a |
 | OTP failure windows | `otp_failure_windows` | Email + failed attempt count | **Enforced:** one-hour failure budget; expired windows purged daily | n/a |
 | Refresh tokens | `refresh_tokens` | User id only | **Enforced:** expired rows purged daily; revoked rows retained until expiry for replay detection (`purge_expired_auth_records`) | n/a |

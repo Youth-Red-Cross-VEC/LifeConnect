@@ -16,7 +16,9 @@ import logging
 from app.config import get_settings
 from app.core.rate_limiter import enforce_account_limit, limiter
 from app.services.email_service import get_email_service
-from app.services.otp_service import PURPOSE_DONOR_ENROLLMENT, generate_otp, store_otp, verify_otp
+from app.services.mail_outbox import dispatch, queue_otp
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from app.services.otp_service import PURPOSE_DONOR_ENROLLMENT, verify_otp
 from app.core.database import get_db
 from app.repositories.admin import AdminRepository
 from app.repositories.donor import DonorRepository
@@ -62,9 +64,10 @@ async def request_enrollment_code(
 ) -> MessageResponse:
     await enforce_account_limit(request, data.email, get_settings().ACCOUNT_CODE_SEND_RATE_LIMIT)
     email = normalize_email(data.email)
-    code = generate_otp()
-    await store_otp(session, email, code, PURPOSE_DONOR_ENROLLMENT)
-    if not await get_email_service().send_otp_email(email, code, "Donor", purpose=PURPOSE_DONOR_ENROLLMENT):
+    job = await queue_otp(session, email, PURPOSE_DONOR_ENROLLMENT)
+    await session.commit()
+    sent = await dispatch(async_sessionmaker(session.bind), job, mail=get_email_service())
+    if not sent:
         raise HTTPException(status_code=502, detail="Could not send the verification email. Please retry.")
     return MessageResponse(message="Check your email for the registration code.")
 
@@ -173,7 +176,7 @@ async def register_donor(
     return DonorResponse.model_validate(donor)
 
 
-@router.get("/", response_model=PaginatedResponse)
+@router.get("/", response_model=PaginatedResponse[DonorListResponse])
 async def list_donors(
     page: int = Query(default=1, ge=1, le=100000),
     page_size: int = Query(default=20, ge=1, le=100),
@@ -248,7 +251,7 @@ async def update_donor(
     """
     Update donor profile.
 
-    Donors can only update their own profile — verifies caller is the same donor.
+    Donors can only update their own profile â€” verifies caller is the same donor.
     """
     from fastapi import HTTPException, status as http_status
     if current_donor.id != donor_id:

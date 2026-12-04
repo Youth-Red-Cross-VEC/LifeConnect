@@ -9,6 +9,7 @@ import logging
 import asyncio
 from html import escape as _esc
 
+from app.services.mail_outcome import delivery_id, RejectDelivery, RetryDelivery
 from app.config import Settings
 
 from email_validator import validate_email
@@ -83,6 +84,11 @@ class EmailService:
             logger.info("SMTP accepted message")
             return True
         except (aiosmtplib.SMTPException, OSError, ValueError) as exc:
+            if delivery_id.get():
+                if isinstance(exc, aiosmtplib.SMTPConnectError):
+                    raise RetryDelivery from None
+                if isinstance(exc, aiosmtplib.SMTPDataError):
+                    raise (RetryDelivery if 400 <= exc.code < 500 else RejectDelivery) from None
             logger.error("Email delivery failed type=%s", type(exc).__name__)
             return False
 
@@ -107,6 +113,8 @@ class EmailService:
         message = MIMEMultipart("mixed") if attachment_path else body
         if attachment_path:
             message.attach(body)
+        if delivery_id.get():
+            message["Message-ID"] = f"<{delivery_id.get()}@mail.lifeconnect.invalid>"
         message["From"] = self.settings.MAIL_FROM
         message["To"] = to
         message["Subject"] = subject
@@ -153,6 +161,8 @@ class EmailService:
         except (aiosmtplib.SMTPException, OSError) as e:
             logger.error(f"Batch email: SMTP connection failed: {type(e).__name__}")
             client.close()
+            if delivery_id.get():
+                raise RetryDelivery from None
             return 0
 
         try:
@@ -168,6 +178,8 @@ class EmailService:
                     )
                 except (ValueError, OSError) as exc:
                     logger.error("Batch email preparation failed type=%s", type(exc).__name__)
+                    if delivery_id.get():
+                        raise RejectDelivery from None
                     continue
                 try:
                     async with asyncio.timeout(25):
@@ -182,6 +194,8 @@ class EmailService:
                     logger.error("Batch SMTP transport interrupted type=%s", type(exc).__name__)
                     break
                 except (aiosmtplib.SMTPException, ValueError) as exc:
+                    if delivery_id.get() and isinstance(exc, aiosmtplib.SMTPDataError):
+                        raise (RetryDelivery if 400 <= exc.code < 500 else RejectDelivery) from None
                     logger.error("Batch email delivery failed type=%s", type(exc).__name__)
         finally:
             try:
@@ -345,7 +359,7 @@ class EmailService:
 
     async def notify_admins_new_request(
         self, admin_emails: List[str], request_details: dict
-    ) -> None:
+    ) -> int:
         """
         Tell the active admins about a new blood request with ONE email (BCC), not one per admin.
 
@@ -381,15 +395,19 @@ class EmailService:
             )
             recipients = recipients[:cap]
         if not recipients:
-            return
+            return 0
 
         # To: the sending address itself, so the admins only ever appear in the (invisible) envelope.
-        await self.send_many([{
-            "to": self.settings.MAIL_FROM,
-            "subject": subject,
-            "html_body": html_body,
-            "bcc": recipients,
-        }])
+        return await self.send_many(
+            [
+                {
+                    "to": self.settings.MAIL_FROM,
+                    "subject": subject,
+                    "html_body": html_body,
+                    "bcc": recipients,
+                }
+            ]
+        )
 
     async def send_certificate(
         self,

@@ -38,3 +38,43 @@ Updated through Phase 6 Task 5. Preserve these entries for the final remediation
 | LC-030 | 6 | Deployment gap · Medium | The staging overlay uses a distinct project, service names, proxy subnet, loopback port and state volumes. The staging migration guard and isolated Mailpit configuration protect database and notification targets. Task 6 exercised the staged application profile and session flow on disposable Windows services with mocked reCAPTCHA. | Run the staging model on Linux, verify volume ownership, published ports, DNS, SMTP isolation and no shared state, and record image digests. | **Gate · PARTIAL**. Resolved model, native Mailpit and staging-profile checks passed. Container network and mount behavior remains unverified. | Staging and deployment owners, Linux Docker host and approved staging provider inputs. |
 | LC-031 | 6 | Privacy and operations · Medium | Task 3 found a rejected-request query marker in native Nginx error logs. Task 7 discards HTTP-context error diagnostics, retains safe structured status and timing, and verified no marker reached retained logs during a local 413. | Repeat the synthetic check on the Linux image and verify collector inputs, migration log restrictions and approved retention before release. | **Gate · PARTIAL**. Local fix verified. Staging log pipeline and retention pending. | Operations and privacy owners. |
 | LC-032 | 6 | Recovery workflow gap · High | The local recovery drill replayed an approved erasure whose pending receipt existed in the dump. Approvals for requests opened after the recovery point may have no receipt to review in the restored database. | Approve minimum restricted register fields and an isolated replay procedure for absent receipts. Verify both database cleanup and certificate removal before opening the restored deployment. | **Gate · PARTIAL**. Existing-receipt replay verified on synthetic data. Absent-receipt replay and owner approval pending. | Privacy owner, incident lead and DBA with restricted access to the authoritative erasure register. |
+
+
+## Final remediation run assessment
+
+This table records the current run. Earlier phase entries above remain historical evidence. FIXED applies to the specified code behavior with passing local evidence. Target-host operations remain separate gates.
+
+| ID | Status | Current evidence or remaining work |
+| --- | --- | --- |
+| LC-001 | OPEN | Historical exposure incident remains open. Owner-run containment and scrub instructions are in docs/HISTORY_SCRUB.md. |
+| LC-002 | PARTIAL | Python 3.11 local suites passed. PostgreSQL 18 was available locally. Linux and PostgreSQL 16 remain UNVERIFIED. |
+| LC-003 | PARTIAL | Compose models and deployment/context tests passed. Linux Docker Engine build and runtime remain UNVERIFIED. |
+| LC-004 | PARTIAL | Workflow YAML, least privilege and SHA pins checked. Local tests/audits passed. Hosted enforcement and branch rules need repository administration. |
+| LC-005 | PARTIAL | DNS, trusted TLS, renewal and external firewall checks require the staging host. See docs/STAGING_VERIFICATION_PLAN.md. |
+| LC-006 | FIXED | test_simultaneous_submissions_share_receipt reproduced separate PostgreSQL receipts before the fix and passed afterward, including changed details and expired window. Run python -m pytest -q tests/test_blood_requests.py tests/test_request_transitions.py with LC_AUTH_TEST_POSTGRES_URL. Related run passed 20 tests. |
+| LC-007 | FIXED | test_logout_invalidates_access_only_for_its_session failed before the fix and passed afterward. Refresh/session/race/outbox run passed 16 tests with PostgreSQL and Mailpit. Legacy access tokens retain their original expiry by owner selection. Run python -m pytest -q tests/test_refresh_sessions.py tests/test_refresh_race.py. |
+| LC-008 | FIXED | Transactional outbox and delivery accounting verified in test_mail_outbox.py and the related seven-file run of 41 passing tests. Conditional claims, bounded retries, restart recovery and reconciliation preserve ambiguous outcomes. Relay acceptance requires human evidence before an uncertain job is retried. |
+| LC-009 | PARTIAL | Four encrypted recovery tests passed with isolated PostgreSQL and GnuPG. Off-site retrieval, key custody, Linux maintenance hooks and approved objectives remain operator tasks. |
+| LC-010 | PARTIAL | Redis reliability and deployment checks passed in the infrastructure suite. Deployed Linux sizing, persistence and secret permissions remain UNVERIFIED. |
+| LC-011 | PARTIAL | Administrator notification retrieval is bounded in SQL. Representative sustained multi-worker load remains UNVERIFIED. |
+| LC-012 | PARTIAL | Synthetic SMTP fixtures passed. Real SMTP, reCAPTCHA and Maps verification requires approved sandbox credentials. |
+| LC-013 | PARTIAL | New operation reservations, retry receipts, explicit reissue and PostgreSQL concurrency passed. Nine lifecycle tests also passed, including cancelled image/placeholder generation, interrupted publication recovery and external-hardlink rejection. Historical certificate operations cannot be reconstructed from old audit fields. Target-volume checks remain UNVERIFIED. Run python -m pytest -q tests/test_certificates.py tests/test_certificate_lifecycle.py. |
+| LC-014 | OPEN | Privacy and retention approval remains with the college data owner. See docs/OWNER_DECISIONS.md. |
+| LC-015 | PARTIAL | Both quality comparisons passed with zero new findings. Committed-to-final counts are Ruff 547 to 517, Black 2233 to 1995, mypy 201 to 201. Working-to-final counts are 549 to 517, 2391 to 1995 and 245 to 201. Existing debt remains. Run python scripts/check_python_quality.py PATH_TO_PRESERVED_0016_BASELINE. |
+| LC-016 | PARTIAL | Chromium checks passed for the affected frontend journeys. Firefox, WebKit, real devices and broader assistive technology review remain UNVERIFIED. |
+| LC-017 | FIXED | Directory API regression passed for postcode search, server sorting, pagination and invalid-sort rejection. Affected browser run passed 19 tests including search beyond the original loaded page. Run python -m pytest -q tests/test_hospitals.py and tests/browser_directory.py against a built frontend. |
+| LC-018 | OPEN | Legacy donor disposition needs the data owner and donor operations decision. See docs/OWNER_DECISIONS.md. |
+| LC-019 | PARTIAL | Local scheduler/advisory-lock coverage retained. Linux signals, outage catch-up and deployed job health require staging. |
+| LC-020 | FIXED | Added typed aggregate and pagination response schemas and regenerated OpenAPI. Contract suite passed six tests. Run python -m pytest -q tests/test_api_contract.py. |
+| LC-021 | PARTIAL | Certificate lifecycle and hardening tests passed locally. Deployed non-root volumes, quotas and representative fonts require staging. |
+| LC-022 | FIXED | npm test passed 62 tests, lint and production build passed. Entry bundle decreased from 558.02 kB to 260.30 kB. Affected browser files passed 19 tests. |
+| LC-023 | FIXED | Final Python 3.11 suite passed 808 tests with zero warnings, compared with eight warnings in the working baseline. ConfigDict, valid escaped literals and the current 422 constant remove the project warnings. Third-party Python 3.14 SlowAPI warnings remain an observation from the earlier optional-version browser run. |
+| LC-024 | OPEN | Donor and clinical workflow decisions are documented for owners. Existing matching policy is retained. |
+| LC-025 | OPEN | Response minimization and shared caching need role/contract decisions and a separate delivery sequence. |
+| LC-026 | OPEN | Fully asynchronous certificate job/status contract remains an owner decision. Synchronous generation preserves the existing client response contract. |
+| LC-027 | PARTIAL | Local role and deployment checks retained. PostgreSQL 16 runtime grants and Linux deployment require DBA verification. |
+| LC-028 | PARTIAL | Local operational event tests retained. Live alert delivery, escalation and retention need staging owners. |
+| LC-029 | PARTIAL | Immutable release model passed with synthetic digest references and no build directives. Reviewed built-image digests and image scans require Linux. |
+| LC-030 | PARTIAL | Isolated staging Compose model validated. Linux network, mounts and restart evidence remains UNVERIFIED. |
+| LC-031 | PARTIAL | Local logging/security checks retained. Deployed edge and collector marker checks remain UNVERIFIED. |
+| LC-032 | PARTIAL | Synthetic paired restore passed. The privacy owner must approve and verify post-snapshot absent-receipt erasure replay before opening a recovered deployment. |

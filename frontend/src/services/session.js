@@ -15,7 +15,7 @@ function memoryStorage() {
   };
 }
 
-export function createSession(storage = memoryStorage()) {
+export function createSession(storage = memoryStorage(), logoutStorage = storage) {
   let token = null;
   let store = storage;
   const safe = (fn) => {
@@ -30,6 +30,28 @@ export function createSession(storage = memoryStorage()) {
   const set = (key, value) => safe((s) => s.setItem(key, value));
 
   return {
+    logoutPending: () => {
+      try {
+        return get("lc_logout_pending") === "1" || logoutStorage.getItem("lc_logout_pending") === "1";
+      } catch {
+        return true;
+      }
+    },
+    markLogoutPending: () => {
+      try {
+        logoutStorage.setItem("lc_logout_pending", "1");
+      } catch {
+        set("lc_logout_pending", "1");
+      }
+    },
+    confirmLogout: () => {
+      try {
+        logoutStorage.removeItem("lc_logout_pending");
+      } catch {
+        // Restricted storage keeps automatic restore disabled.
+      }
+      safe(s => s.removeItem("lc_logout_pending"));
+    },
     getToken: () => token,
     setToken: (value) => { token = value || null; },
     getUserType: () => get(KEYS.userType),
@@ -54,5 +76,17 @@ export function createSession(storage = memoryStorage()) {
   };
 }
 
-const defaultStorage = typeof sessionStorage !== "undefined" ? sessionStorage : memoryStorage();
-export const session = createSession(defaultStorage);
+function browserSessionStorage() {
+  try {
+    return globalThis.sessionStorage ?? memoryStorage();
+  } catch {
+    return memoryStorage();
+  }
+}
+
+const defaultStorage = browserSessionStorage();
+export const session = createSession(defaultStorage, typeof window === "undefined" ? defaultStorage : {
+  getItem: key => window.localStorage.getItem(key),
+  setItem: (key, value) => window.localStorage.setItem(key, value),
+  removeItem: key => window.localStorage.removeItem(key),
+});

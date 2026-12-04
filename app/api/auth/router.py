@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import ConfigDict, BaseModel, EmailStr, Field, field_validator
 
 from app.core.database import get_db
 from app.config import get_settings
@@ -17,6 +17,7 @@ from app.core.rate_limiter import enforce_account_limit, limiter
 from app.core.recaptcha import verify_recaptcha
 from app.models.donor import DonorDetail
 from app.models.admin import AdminDetails
+from app.services.mail_outbox import queue_otp, wake
 from app.services.email_service import get_email_service
 from app.services.erasure_service import lock_donor
 from app.services.refresh_session_service import (
@@ -29,8 +30,6 @@ from app.models.refresh_session import RefreshSession
 from app.services.otp_service import (
     PURPOSE_ADMIN_RESET,
     PURPOSE_DONOR_RESET,
-    generate_otp,
-    store_otp,
     verify_otp,
     failed_confirmation_count,
     record_failed_confirmation,
@@ -54,11 +53,6 @@ from app.core.request_status import AdminStatus
 logger = logging.getLogger(__name__)
 
 
-async def _send_reset_email(email: str, otp: str, name: str) -> None:
-    """Send a reset code after the generic response and warn if delivery fails."""
-    sent = await get_email_service().send_otp_email(email, otp, name)
-    if not sent:
-        logger.warning("Password reset email delivery failed")
 _settings = get_settings()
 
 # ============================================================
@@ -75,14 +69,10 @@ class LoginRequest(BaseModel, extra="forbid"):
     @classmethod
     def validate_password(cls, v: str) -> str:
         return check_password_length(v)
-    
-    class Config:
-        json_schema_extra = {
-            "example": {
-                "email": "donor@example.com",
-                "password": "password123"
-            }
-        }
+
+    model_config = ConfigDict(
+        json_schema_extra={"example": {"email": "donor@example.com", "password": "password123"}}
+    )
 
 
 class TokenResponse(BaseModel):
@@ -92,17 +82,18 @@ class TokenResponse(BaseModel):
     user_id: str
     user_type: str
     username: str
-    
-    class Config:
-        json_schema_extra = {
+
+    model_config = ConfigDict(
+        json_schema_extra={
             "example": {
                 "access_token": "<access-token>",
                 "token_type": "bearer",
                 "user_id": "DON-123456",
                 "user_type": "donor",
-                "username": "John Doe"
+                "username": "John Doe",
             }
         }
+    )
 
 
 def _refresh_cookie_name() -> str:
@@ -265,7 +256,7 @@ async def donor_login(
     if needs_rehash(donor.password):
         donor.password = await hash_password_async(credentials.password)
 
-    # Update last login — store full datetime
+    # Update last login â€” store full datetime
     donor.last_login_date = utcnow()
 
     logger.info("Donor logged in successfully")
@@ -278,8 +269,8 @@ async def donor_login(
         "tv": donor.token_version,
     }
 
-    access_token = create_access_token(token_data)
-    refresh_token, _ = await issue_refresh_token(session, token_data)
+    refresh_token, jti = await issue_refresh_token(session, token_data)
+    access_token = create_access_token({**token_data, "sid": jti})
     _set_refresh_cookie(response, refresh_token)
 
     return TokenResponse(
@@ -351,7 +342,7 @@ async def admin_login(
     if needs_rehash(admin.password):
         admin.password = await hash_password_async(credentials.password)
 
-    # Update last login — store full datetime
+    # Update last login â€” store full datetime
     admin.last_login_date = utcnow()
 
     logger.info("Admin logged in successfully")
@@ -365,8 +356,8 @@ async def admin_login(
         "role": admin.role,
     }
 
-    access_token = create_access_token(token_data)
-    refresh_token, _ = await issue_refresh_token(session, token_data)
+    refresh_token, jti = await issue_refresh_token(session, token_data)
+    access_token = create_access_token({**token_data, "sid": jti})
     _set_refresh_cookie(response, refresh_token)
 
     return TokenResponse(
@@ -484,10 +475,12 @@ async def refresh_token(
 
     # Spend the old token atomically. If a concurrent request already did, this one is a replay.
     if not await claim_session(session, old_session.jti):
+        if old_session.expires_at <= utcnow():
+            raise _invalid_refresh(response)
         await _reject_reused_refresh_token(session, old_session, response)
 
-    access_token = create_access_token(token_data)
     refresh_token, new_jti = await issue_refresh_token(session, token_data)
+    access_token = create_access_token({**token_data, "sid": new_jti})
     _set_refresh_cookie(response, refresh_token)
     old_session.replaced_by = new_jti
 
@@ -568,25 +561,23 @@ async def request_donor_password_reset(
             .with_for_update(of=DonorDetail)
         )
         donor = result.scalar_one_or_none()
-        
+
         if not donor:
             logger.info("Password reset requested for unknown email")
             # Don't reveal if email exists (security best practice)
             return MessageResponse(
                 message="If this email exists, you will receive a reset link"
             )
-         
-        otp = generate_otp()
-        await store_otp(session, donor.email, otp, PURPOSE_DONOR_RESET)
-        # Send after the response: awaiting SMTP here would make known emails answer slower than unknown ones.
-        background_tasks.add_task(_send_reset_email, donor.email, otp, donor.name)
-        
+
+        job = await queue_otp(session, donor.email, PURPOSE_DONOR_RESET)
+        wake(background_tasks, session, job, mail=get_email_service())
+
         logger.info("Password reset requested for donor")
-        
+
         return MessageResponse(
             message="If this email exists, you will receive a reset link"
         )
-        
+
     except Exception as e:
         await session.rollback()
         logger.error(f"Error requesting password reset: {type(e).__name__}")
@@ -665,19 +656,18 @@ async def request_admin_password_reset(
             .with_for_update(of=AdminDetails)
         )
         admin = result.scalar_one_or_none()
-        
+
         if not admin:
             logger.info("Admin password reset requested for unknown email")
         else:
-            otp = generate_otp()
-            await store_otp(session, admin.email, otp, PURPOSE_ADMIN_RESET)
-            background_tasks.add_task(_send_reset_email, admin.email, otp, admin.username)
+            job = await queue_otp(session, admin.email, PURPOSE_ADMIN_RESET)
+            wake(background_tasks, session, job, mail=get_email_service())
             logger.info("Admin password reset requested for")
 
         return MessageResponse(
             message="If this email exists, you will receive a reset link"
         )
-        
+
     except Exception as e:
         await session.rollback()
         logger.error(f"Error requesting admin password reset: {type(e).__name__}")

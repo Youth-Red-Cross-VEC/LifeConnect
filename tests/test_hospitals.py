@@ -6,6 +6,39 @@ import pytest
 from httpx import AsyncClient
 
 
+async def test_directory_filters_sort_and_pagination(client, test_session):
+    from app.models.hospital import HospitalDetails
+
+    for index in range(3):
+        test_session.add(
+            HospitalDetails(
+                id=f"HOSP-{index}",
+                hospital_name=f"Fixture {index}",
+                hospital_address="1 Test Road",
+                pincode="600001",
+                city="Example",
+                state="Example",
+                country="India",
+            )
+        )
+    await test_session.commit()
+    response = await client.get(
+        "/api/v1/hospitals/blood-banks",
+        params={
+            "search": "600001",
+            "sort": "hospital_name",
+            "order": "desc",
+            "page_size": 1,
+            "page": 2,
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == 3 and data["items"][0]["id"] == "HOSP-1"
+    assert data["next_page"] == 3 and data["prev_page"] == 1
+    assert (await client.get("/api/v1/hospitals/blood-banks?sort=password")).status_code == 422
+
+
 class TestHospitalEndpoints:
     """Test hospital management endpoints."""
 

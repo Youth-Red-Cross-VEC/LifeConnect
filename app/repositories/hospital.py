@@ -14,9 +14,13 @@ class HospitalRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def get_by_id(self, hospital_id: str) -> Optional[HospitalDetails]:
+    async def get_by_id(
+        self, hospital_id: str, *, for_update: bool = False
+    ) -> Optional[HospitalDetails]:
         """Get hospital by ID."""
         query = select(HospitalDetails).where(HospitalDetails.id == hospital_id)
+        if for_update:
+            query = query.with_for_update()
         result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
@@ -47,6 +51,8 @@ class HospitalRepository:
         limit: int = 50,
         city: Optional[str] = None,
         search: Optional[str] = None,
+        sort: str = "hospital_name",
+        order: str = "asc",
     ) -> tuple[List[HospitalDetails], int]:
         """Get all hospitals with pagination and filters."""
         query = select(HospitalDetails)
@@ -60,6 +66,7 @@ class HospitalRepository:
                 or_(
                     HospitalDetails.hospital_name.ilike(search_pattern, escape=LIKE_ESCAPE),
                     HospitalDetails.city.ilike(search_pattern, escape=LIKE_ESCAPE),
+                    HospitalDetails.pincode.ilike(search_pattern, escape=LIKE_ESCAPE),
                     HospitalDetails.hospital_address.ilike(search_pattern, escape=LIKE_ESCAPE),
                 )
             )
@@ -76,12 +83,15 @@ class HospitalRepository:
         count_result = await self.session.execute(count_query)
         total = count_result.scalar()
 
+        columns = {
+            "hospital_name": HospitalDetails.hospital_name,
+            "hospital_address": HospitalDetails.hospital_address,
+            "city": HospitalDetails.city,
+        }
+        column = func.lower(columns[sort])
+        ordering = column.desc() if order == "desc" else column.asc()
         # Paginated
-        query = (
-            query.offset(offset)
-            .limit(limit)
-            .order_by(HospitalDetails.hospital_name.asc(), HospitalDetails.id.asc())
-        )
+        query = query.offset(offset).limit(limit).order_by(ordering, HospitalDetails.id.asc())
         result = await self.session.execute(query)
         hospitals = list(result.scalars().all())
 

@@ -18,6 +18,7 @@ from app.models.donor import DonorDetail
 from app.models.admin import AdminDetails
 from app.core.request_status import AdminStatus, AdminRole
 from app.api.auth.utils import decode_token
+from app.services.refresh_session_service import access_session_is_live
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ async def get_current_user(
             detail="Not authenticated",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
+
     payload = decode_token(token)
     if payload is None:
         logger.warning("Invalid or expired token attempted")
@@ -89,25 +90,29 @@ async def get_current_user(
             detail="Invalid or expired token",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
+
     # Check token type is "access"
     if payload.get("type") != "access":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token type",
         )
-    
+
     user_id = payload.get("sub")
     user_type = payload.get("user_type")
     email = payload.get("email")
-    
-    if not all([user_id, user_type, email]):
+
+    if (
+        not isinstance(user_id, str)
+        or not isinstance(user_type, str)
+        or not all([user_id, user_type, email])
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token format",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
+
     # Re-check account state on every request so deactivated/deleted accounts
     # lose access immediately instead of when the token expires.
     if user_type == "donor":
@@ -126,7 +131,10 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if payload.get("tv") != account.token_version:
+    if payload.get("tv") != account.token_version or (
+        "sid" in payload
+        and not await access_session_is_live(session, payload["sid"], user_id, user_type)
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session has been revoked",

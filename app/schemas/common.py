@@ -1,13 +1,13 @@
-from pydantic import BaseModel, Field
-from typing import Optional, Any
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Optional, Any, Generic
+from typing_extensions import TypeVar
 from datetime import datetime
 
 
 class BaseSchema(BaseModel):
     """Base schema with common configuration."""
 
-    class Config:
-        from_attributes = True  # Enable ORM mode for SQLAlchemy models
+    model_config = ConfigDict(from_attributes=True)
 
 
 class MessageResponse(BaseModel):
@@ -28,13 +28,18 @@ class ErrorResponse(BaseModel):
     error_code: Optional[str] = None
 
 
-class PaginatedResponse(BaseModel):
+Item = TypeVar("Item", default=Any)
+
+
+class PaginatedResponse(BaseModel, Generic[Item]):
     """Paginated response wrapper."""
 
-    items: list[Any]
+    items: list[Item]
     total: int
     page: int
     page_size: int
+    next_page: int | None = None
+    prev_page: int | None = None
     total_pages: int
 
     @classmethod
@@ -48,6 +53,8 @@ class PaginatedResponse(BaseModel):
             page=page,
             page_size=page_size,
             total_pages=total_pages,
+            next_page=page + 1 if page < total_pages else None,
+            prev_page=page - 1 if page > 1 else None,
         )
 
 
@@ -71,3 +78,40 @@ class HealthResponse(BaseModel):
     database: str
     version: str
     timestamp: datetime
+
+
+class CountSummary(BaseModel):
+    total: int
+    active: int
+
+
+class RequestCounts(BaseModel):
+    pending: int
+    ongoing: int
+    closed: int
+    expired: int
+    declined: int
+    total: int
+
+
+class TotalCount(BaseModel):
+    total: int
+
+
+class DashboardStats(BaseModel):
+    requests: RequestCounts
+    donors: CountSummary
+    hospitals: TotalCount
+    requests_by_blood_group: dict[str, int]
+
+
+class RequestStats(BaseModel):
+    by_status: dict[str, int]
+    by_blood_group: dict[str, int]
+    total: int
+
+
+class MonthlyRequests(BaseModel):
+    year: int
+    month: int
+    count: int

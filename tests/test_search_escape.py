@@ -15,7 +15,7 @@ def _hospital(n: int, name: str) -> HospitalDetails:
 
 
 def test_escape_like():
-    assert escape_like("50%_off\\") == "50\%\_off\\\\"
+    assert escape_like("50%_off\\") == r"50\%\_off\\"
     assert escape_like("plain") == "plain"
 
 

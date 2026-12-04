@@ -2,6 +2,7 @@
 
 import importlib
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import update
@@ -24,8 +25,10 @@ async def test_reset_from_delivered_code_revokes_sessions_and_rejects_replay(cli
 
     async def capture_code(email, otp, name):
         sent.append((email, otp))
+        return True
 
-    monkeypatch.setattr(auth_router, "_send_reset_email", capture_code)
+    mail = SimpleNamespace(send_otp_email=capture_code)
+    monkeypatch.setattr(auth_router, "get_email_service", lambda: mail)
     login = await client.post(LOGIN, json={"email": EMAIL, "password": "Secret123"})
     assert login.status_code == 200
     old_cookie = refresh_cookie(login)

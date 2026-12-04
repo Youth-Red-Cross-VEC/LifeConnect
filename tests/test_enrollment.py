@@ -76,12 +76,16 @@ async def test_enrollment_provider_failure_can_be_retried(client, monkeypatch):
 async def test_enrollment_resend_invalidates_previous_code_and_expiry_is_enforced(client, test_session, monkeypatch):
     send = AsyncMock(return_value=True)
     monkeypatch.setattr(EmailService, "send_otp_email", send)
-    codes = iter(["123456", "654321"])
-    monkeypatch.setattr("app.api.v1.donors.generate_otp", lambda: next(codes))
+    codes = []
     for _ in range(2):
         assert (await client.post(f"{REGISTER}/code", json={"email": "new@example.com"})).status_code == 200
+        codes.append(send.call_args.args[1])
     body = registration_payload("new@example.com")
-    assert (await client.post(REGISTER, json={**body, "enrollment_code": "123456"})).status_code == 400
+    assert (
+        await client.post(REGISTER, json={**body, "enrollment_code": codes[0]})
+    ).status_code == 400
     await test_session.execute(update(OtpCode).values(expires_at=utcnow() - timedelta(seconds=1)))
     await test_session.commit()
-    assert (await client.post(REGISTER, json={**body, "enrollment_code": "654321"})).status_code == 400
+    assert (
+        await client.post(REGISTER, json={**body, "enrollment_code": codes[1]})
+    ).status_code == 400

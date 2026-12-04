@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from types import SimpleNamespace
+
 import pytest
 from playwright.async_api import async_playwright, expect
 
@@ -89,9 +91,10 @@ async def test_route_layout_matrix(client, test_session, monkeypatch, role, path
         assert login.status_code == 200
 
     async def capture_code(email, otp, name):
-        pass  # Navigation checks syntax locally. The existing recovery tests verify actual codes.
+        return True  # Navigation checks syntax locally. The existing recovery tests verify actual codes.
 
-    monkeypatch.setattr(auth_router, "_send_reset_email", capture_code)
+    mail = SimpleNamespace(send_otp_email=capture_code)
+    monkeypatch.setattr(auth_router, "get_email_service", lambda: mail)
     baseline = os.getenv("LC_LAYOUT_BASELINE") == "1"
     issues = []
     observations = []

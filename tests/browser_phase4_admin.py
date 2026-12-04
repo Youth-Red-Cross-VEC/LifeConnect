@@ -254,7 +254,7 @@ async def test_super_admin_roles_guards_invitation_and_independent_redemption(cl
         await page.locator("form").evaluate("form => { form.requestSubmit(); form.requestSubmit(); }")
         await expect(page.get_by_role("status")).to_be_visible()
         send.assert_awaited_once()
-        code = send.call_args.kwargs["otp"]
+        code = send.call_args.args[1]
         client.cookies.clear()
         await page.goto(f"{ORIGIN}/admin/signup")
         await page.get_by_label("6-Digit Invite OTP").fill(code)

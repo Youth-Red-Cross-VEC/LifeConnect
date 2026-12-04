@@ -144,6 +144,10 @@ async def purge_old_certificates(db: Database) -> bool:
 def setup_scheduled_jobs(scheduler, db: Database) -> None:
     """Configure all scheduled jobs."""
 
+    from app.services.mail_outbox import drain_mail
+
+    scheduler.add_interval_job(drain_mail, job_id="deliver_mail", minutes=1, db=db)
+
     # Expire requests at midnight
     scheduler.add_cron_job(
         expire_blood_requests,

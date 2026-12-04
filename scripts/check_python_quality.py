@@ -37,7 +37,20 @@ def diagnostics(root: Path, config: Path, tool: str) -> Counter[Finding]:
         raise SystemExit(f"Missing application source in {root}")
     sources = [path for path in SOURCE if (root / path).is_dir()]
     if tool == "black":
-        result = run(root, tool, "--config", str(config), "--check", "--diff", "--quiet", *sources)
+        # Parallel diff writers can interleave headers on Windows and attribute
+        # unchanged lines to the wrong file. Keep comparison output deterministic.
+        result = run(
+            root,
+            tool,
+            "--config",
+            str(config),
+            "--check",
+            "--diff",
+            "--quiet",
+            "--workers",
+            "1",
+            *sources,
+        )
         findings = black_findings(root, result.stdout)
     elif tool == "ruff":
         result = run(

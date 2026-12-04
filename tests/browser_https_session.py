@@ -122,11 +122,26 @@ http {{
                 assert spa.headers["cache-control"] == "no-cache"
                 assert (await context.request.get(origin + "/healthz")).status == 404
                 await page.locator('input[type="password"]').wait_for()
-                blood_banks_url = origin + "/api/v1/hospitals/blood-banks?page_size=200"
-                async with page.expect_response(lambda response: response.url == blood_banks_url) as banks:
+                blood_banks_url = (
+                    origin
+                    + "/api/v1/hospitals/blood-banks?"
+                    + urlencode(
+                        {
+                            "search": "",
+                            "sort": "hospital_name",
+                            "order": "asc",
+                            "page": 1,
+                            "page_size": 10,
+                        }
+                    )
+                )
+                async with page.expect_response(
+                    lambda response: response.url == blood_banks_url
+                ) as banks:
                     await page.goto(origin + "/blood-banks")
                 assert (await banks.value).status == 200
                 await page.goto(origin)
+
                 async def post(path, body=None):
                     return await page.evaluate("""async ([url, body]) => {
                         const res = await fetch(url, {method: 'POST', headers: {'Content-Type':'application/json'},

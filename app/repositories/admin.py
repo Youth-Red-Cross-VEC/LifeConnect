@@ -70,9 +70,16 @@ class AdminRepository:
             query = query.where(AdminDetails.id != exclude_id)
         return (await self.session.execute(query)).scalar() or 0
 
-    async def get_all_active(self) -> List[AdminDetails]:
+    async def get_all_active(
+        self, limit: int | None = None, ids: list[str] | None = None
+    ) -> List[AdminDetails]:
         """Get all active admins."""
         query = select(AdminDetails).where(AdminDetails.active_status == AdminStatus.ACTIVE)
+        query = query.order_by(AdminDetails.id)
+        if ids is not None:
+            query = query.where(AdminDetails.id.in_(ids))
+        if limit is not None:
+            query = query.limit(limit)
         result = await self.session.execute(query)
         return list(result.scalars().all())
 

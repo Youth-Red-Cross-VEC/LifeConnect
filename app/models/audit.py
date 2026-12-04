@@ -16,6 +16,7 @@ class AdminAuditLog(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     admin_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     action: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    operation_key: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
     entity_type: Mapped[str] = mapped_column(String(30), nullable=False)
     entity_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     detail: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)

@@ -30,7 +30,9 @@ def _hash(otp: str, purpose: str, email: str) -> str:
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
-async def store_otp(session: AsyncSession, email: str, otp: str, purpose: str) -> None:
+async def store_otp(
+    session: AsyncSession, email: str, otp: str, purpose: str, *, commit: bool = True
+) -> OtpCode:
     """Issue a new code for (purpose, email), replacing any outstanding one.
 
     The attempt budget belongs to the window, not to the code: while a window is still open, a new
@@ -58,8 +60,10 @@ async def store_otp(session: AsyncSession, email: str, otp: str, purpose: str) -
             "created_at": case((active, OtpCode.created_at), else_=statement.excluded.created_at),
         },
     ).returning(OtpCode)
-    (await session.scalars(upsert, execution_options={"populate_existing": True})).one()
-    await session.commit()  # the code is emailed right after; it must be durable first
+    record = (await session.scalars(upsert, execution_options={"populate_existing": True})).one()
+    if commit:
+        await session.commit()
+    return record
 
 
 async def verify_otp(

@@ -2,7 +2,6 @@
 
 import re
 from datetime import timedelta
-from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -39,8 +38,7 @@ async def test_expired_request_closure_reaches_donor_donation_summary(
     notifications = AsyncMock()
     monkeypatch.setattr(EmailService, "send_many", notifications)
     certificates = CertificateService(output_dir=str(tmp_path / "certificates"))
-    requests_api = import_module("app.api.v1.blood_requests")
-    monkeypatch.setattr(requests_api, "get_certificate_service", lambda: certificates)
+    monkeypatch.setattr("app.services.mail_outbox.get_certificate_service", lambda: certificates)
 
     accepted_files = []
 

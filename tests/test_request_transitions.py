@@ -153,7 +153,8 @@ async def test_a_plain_second_approve_returns_conflict(admin_client: AsyncClient
     assert again.status_code == 409
     assert "changed" in again.json()["detail"].lower()
 
-@pytest.mark.parametrize("accepted,expected", [(True, "Sent"), (False, "Failed")])
+
+@pytest.mark.parametrize("accepted,expected", [(True, "Sent"), (False, "Unconfirmed")])
 async def test_close_records_relay_outcome(
     admin_client, test_session, monkeypatch, tmp_path, accepted, expected
 ):
@@ -162,7 +163,7 @@ async def test_close_records_relay_outcome(
     from app.models.blood_request import ResponseDetails
     from app.services.certificate_service import CertificateService
 
-    routes = import_module("app.api.v1.blood_requests")
+    routes = import_module("app.services.mail_outbox")
     service = CertificateService(template_dir=str(tmp_path / "templates"), output_dir=str(tmp_path / "out"))
     monkeypatch.setattr(routes, "get_certificate_service", lambda: service)
     send = AsyncMock(return_value=accepted)

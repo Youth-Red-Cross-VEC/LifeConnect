@@ -7,6 +7,8 @@ from datetime import timedelta
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import update
 
@@ -79,8 +81,10 @@ async def test_password_reset_in_browser(
 
     async def capture_code(email, otp, name):
         sent.append(otp)
+        return True
 
-    monkeypatch.setattr(auth_router, "_send_reset_email", capture_code)
+    mail = SimpleNamespace(send_otp_email=capture_code)
+    monkeypatch.setattr(auth_router, "get_email_service", lambda: mail)
     assert (DIST / "index.html").is_file(), "Run npm run build in frontend first"
     posts = []
 

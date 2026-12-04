@@ -8,8 +8,15 @@ from app.config import Settings
 GOOD_KEY = "".join(format(i, "x") for i in range(16)) * 2
 
 BASE = dict(
-    DATABASE_URL="sqlite+aiosqlite://", GOOGLE_MAPS_API_KEY="x", MAIL_SERVER="x", MAIL_USERNAME="x",
-    MAIL_PASSWORD="smtp-password-that-must-not-leak", MAIL_FROM="a@example.com",
+    DATABASE_URL="sqlite+aiosqlite://",
+    GOOGLE_MAPS_API_KEY="x",
+    MAIL_SERVER="x",
+    MAIL_USERNAME="x",
+    MAIL_PASSWORD="smtp-password-that-must-not-leak",
+    MAIL_FROM="a@example.com",
+    # Construct settings for validation only. Keep CI's loopback provider setting
+    # from changing the production configuration cases, which perform no network I/O.
+    GOOGLE_MAPS_BASE_URL="https://maps.googleapis.com/maps/api/distancematrix/json",
 )
 DEPLOYED = dict(
     APP_ENV="production",

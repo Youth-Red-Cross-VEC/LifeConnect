@@ -4,8 +4,8 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select, update
 
-from app.models.refresh_session import RefreshSession
 from app.api.auth.utils import decode_token
+from app.models.refresh_session import RefreshSession
 from app.utils.dates import utcnow
 from tests.helpers import cookie_headers, insert_donor, refresh_cookie
 
@@ -57,9 +57,15 @@ async def test_sequential_refresh_still_rotates(client: AsyncClient, test_sessio
 async def test_logout_waits_for_pending_rotation_on_postgresql(postgres_security_engine):
     """Two independent transactions must leave the successor revoked."""
     import asyncio
+
     from sqlalchemy import event
     from sqlalchemy.ext.asyncio import async_sessionmaker
-    from app.services.refresh_session_service import claim_session, issue_refresh_token, revoke_chain
+
+    from app.services.refresh_session_service import (
+        claim_session,
+        issue_refresh_token,
+        revoke_chain,
+    )
 
     sessions = async_sessionmaker(postgres_security_engine, expire_on_commit=False)
     claims = {"sub": "DON-race", "user_type": "donor", "tv": 0}
@@ -88,3 +94,16 @@ async def test_logout_waits_for_pending_rotation_on_postgresql(postgres_security
             await asyncio.wait_for(pending, timeout=5)
     async with sessions() as checking:
         assert (await checking.get(RefreshSession, successor)).revoked_at is not None
+
+
+@pytest.mark.asyncio
+async def test_expired_session_cannot_be_claimed(test_session):
+    from datetime import timedelta
+
+    from app.services.refresh_session_service import claim_session, issue_refresh_token
+
+    _, jti = await issue_refresh_token(test_session, {"sub": "DON-test", "user_type": "donor"})
+    row = await test_session.get(RefreshSession, jti)
+    row.expires_at = utcnow() - timedelta(seconds=1)
+    await test_session.flush()
+    assert not await claim_session(test_session, jti)

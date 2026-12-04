@@ -31,6 +31,19 @@ class BloodRequestRepository:
         result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
+    async def recent_submission(
+        self, details: dict[str, object], since: datetime
+    ) -> BloodRequestDetails | None:
+        query = (
+            select(BloodRequestDetails)
+            .filter_by(**details)
+            .where(BloodRequestDetails.created_at >= since)
+            .order_by(BloodRequestDetails.created_at.desc(), BloodRequestDetails.id)
+            .limit(1)
+        )
+        result = await self.session.execute(query)
+        return result.scalar_one_or_none()
+
     async def get_by_status(
         self, status: BloodRequestStatus, offset: int = 0, limit: int = 50
     ) -> List[BloodRequestDetails]:

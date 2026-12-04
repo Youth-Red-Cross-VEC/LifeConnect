@@ -340,7 +340,7 @@ test("logout waits for refresh rotation and never restores local credentials", a
     stored: { lc_token: "OLD" },
     script: {
       "POST /api/v1/auth/refresh": () => delayed,
-      "POST /api/v1/auth/logout": response(200, {}),
+      "POST /api/v1/auth/logout": response(200, { message: "Logged out" }),
     },
   });
   const refresh = client.restoreSession();
@@ -397,4 +397,22 @@ test("a login during a pending refresh is preserved when that refresh fails", as
   assert.equal(await request, undefined);
   assert.equal(session.getToken(), "LOGIN");
   assert.deepEqual(redirects, []);
+});
+
+test("lost logout acknowledgement blocks restoration in a fresh tab until retry", async () => {
+  const shared = memoryStore();
+  const client = fetchImpl => createHttpClient({
+    baseUrl: "", session: createSession(memoryStore(), shared), fetchImpl,
+  });
+  await assert.rejects(client(async () => { throw new TypeError("offline"); }).logout());
+  const calls = [];
+  const reopened = client(async url => {
+    calls.push(url);
+    return response(200, { message: "Logged out" });
+  });
+  assert.equal(await reopened.restoreSession(), false);
+  assert.deepEqual(calls, []);
+  await reopened.logout();
+  assert.deepEqual(calls, ["/api/v1/auth/logout"]);
+  assert.equal(shared.getItem("lc_logout_pending"), null);
 });

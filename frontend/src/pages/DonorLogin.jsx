@@ -4,7 +4,7 @@ import { loginDestination } from "../services/loginDestination";
 import { useState, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useGoogleReCaptcha } from "react-google-recaptcha-v3";
-import { api, logout, setToken, setUserType, setUserId, setUsername } from "../services/api";
+import { api, logout, logoutPending as hasPendingLogout, setToken, setUserType, setUserId, setUsername } from "../services/api";
 
 const recaptchaConfigured = Boolean(import.meta.env.VITE_RECAPTCHA_SITE_KEY);
 
@@ -515,7 +515,7 @@ export default function DonorLogin() {
       {/* Login form container */}
       <div className="container">
         {error && <div role="alert" className="error-alert">{error}</div>}
-        {(state?.logoutFailed || logoutFailed) && <div role="alert">
+        {(state?.logoutFailed || logoutFailed || hasPendingLogout()) && <div role="alert">
           This device has cleared your sign-in details, but server sign-out could not be confirmed. Retry before leaving a shared device.
           <button type="button" disabled={logoutPending || isLoading} onClick={retryLogout}>
             {logoutPending ? "Signing out..." : "Retry sign-out"}

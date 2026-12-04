@@ -61,6 +61,8 @@ async def test_donor_login_redirect_duplicate_submission_and_logout_retry(client
             await expect(page.get_by_role("heading", name="Donor Dashboard")).to_be_visible()
             await page.get_by_role("button", name="Log out", exact=True).click()
             await expect(page.get_by_role("alert")).to_contain_text("server sign-out could not be confirmed")
+            await page.goto(f"{ORIGIN}/donor/dashboard")
+            await expect(page.get_by_role("heading", name="Donor Login")).to_be_visible()
             await page.get_by_role("button", name="Retry sign-out").click()
             await expect(page.get_by_role("status")).to_have_text("Signed out successfully.")
             assert len(logout_posts) == 2

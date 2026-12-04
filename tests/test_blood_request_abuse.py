@@ -145,6 +145,17 @@ async def test_one_email_goes_to_all_admins_via_bcc(client: AsyncClient, test_se
 
 @pytest.mark.asyncio
 async def test_recipient_list_is_capped(client: AsyncClient, test_session, smtp, monkeypatch):
+    from app.repositories.admin import AdminRepository
+
+    original = AdminRepository.get_all_active
+    loaded_rows = []
+
+    async def measured(self, *args, **kwargs):
+        rows = await original(self, *args, **kwargs)
+        loaded_rows.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(AdminRepository, "get_all_active", measured)
     monkeypatch.setattr(get_settings(), "ADMIN_NOTIFY_MAX_RECIPIENTS", 3)
     await _hospital(test_session)
     for n in range(1, 8):
@@ -154,6 +165,7 @@ async def test_recipient_list_is_capped(client: AsyncClient, test_session, smtp,
 
     assert len(smtp.sent) == 1
     assert len(smtp.sent[0][1]["recipients"]) - 1 == 3
+    assert loaded_rows == [3, 3]
 
 
 @pytest.mark.asyncio

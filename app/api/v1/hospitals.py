@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from typing import List, Optional
+from typing import List, Optional, Literal
 
 from app.core.database import get_db
 from app.repositories.hospital import HospitalRepository
@@ -66,7 +66,7 @@ async def create_hospital(
     return HospitalResponse.model_validate(hospital)
 
 
-@router.get("/", response_model=PaginatedResponse)
+@router.get("/", response_model=PaginatedResponse[HospitalResponse])
 async def list_hospitals(
     page: int = Query(default=1, ge=1, le=100000),
     page_size: int = Query(default=20, ge=1, le=100),
@@ -93,12 +93,14 @@ async def list_hospitals(
     )
 
 
-@router.get("/blood-banks", response_model=PaginatedResponse)
+@router.get("/blood-banks", response_model=PaginatedResponse[HospitalResponse])
 async def list_blood_banks(
     page: int = Query(default=1, ge=1, le=100000),
     page_size: int = Query(default=50, ge=1, le=200),
     city: Optional[str] = Query(default=None, max_length=45),
     search: Optional[str] = Query(max_length=100, default=None),
+    sort: Literal["hospital_name", "hospital_address", "city"] = "hospital_name",
+    order: Literal["asc", "desc"] = "asc",
     session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """List hospitals as blood banks (public endpoint for blood bank lookup)."""
@@ -110,6 +112,8 @@ async def list_blood_banks(
         limit=page_size,
         city=city,
         search=search,
+        sort=sort,
+        order=order,
     )
 
     return PaginatedResponse.create(

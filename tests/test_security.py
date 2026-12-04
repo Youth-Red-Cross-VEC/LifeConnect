@@ -80,8 +80,9 @@ class TestOtp:
 
 
 class TestCertificatePaths:
+
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("name", ["../secret.png", "..\secret.png", "a/b.png", "x.png", ""])
+    @pytest.mark.parametrize("name", ["../secret.png", r"..\secret.png", "a/b.png", "x.png", ""])
     async def test_rejects_bad_filenames(self, tmp_path, name):
         svc = CertificateService(output_dir=str(tmp_path))
         assert await svc.get_certificate(name) is None

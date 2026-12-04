@@ -16,11 +16,12 @@ from app.models.donor import DonorDetail
 from app.models.blood_request import BloodRequestDetails
 from app.models.hospital import HospitalDetails
 from app.utils.dates import utcnow
+from app.schemas.common import CountSummary, DashboardStats, MonthlyRequests
 
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
 
 
-@router.get("/dashboard")
+@router.get("/dashboard", response_model=DashboardStats)
 async def get_dashboard_stats(
     session: AsyncSession = Depends(get_db, scope="function"),
     current_admin = Depends(get_current_admin),
@@ -68,14 +69,14 @@ async def get_dashboard_stats(
     }
 
 
-@router.get("/donors/by-blood-group")
+@router.get("/donors/by-blood-group", response_model=dict[str, CountSummary])
 async def get_donors_by_blood_group(
     session: AsyncSession = Depends(get_db, scope="function"),
     current_admin = Depends(get_current_admin),
 ):
     """Get donor count by blood group."""
     from sqlalchemy import case
-    
+
     query = (
         select(
             DonorDetail.blood_group,
@@ -93,7 +94,7 @@ async def get_donors_by_blood_group(
     }
 
 
-@router.get("/donors/by-city")
+@router.get("/donors/by-city", response_model=dict[str, int])
 async def get_donors_by_city(
     session: AsyncSession = Depends(get_db, scope="function"),
     current_admin = Depends(get_current_admin),
@@ -116,7 +117,7 @@ async def get_donors_by_city(
     return {row.city: row.count for row in result.all()}
 
 
-@router.get("/requests/monthly")
+@router.get("/requests/monthly", response_model=list[MonthlyRequests])
 async def get_monthly_request_stats(
     session: AsyncSession = Depends(get_db, scope="function"),
     current_admin = Depends(get_current_admin),

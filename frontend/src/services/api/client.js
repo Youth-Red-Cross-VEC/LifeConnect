@@ -8,6 +8,7 @@ const BASE_URL = import.meta.env?.VITE_API_URL ?? (import.meta.env?.PROD ? "" : 
 const http = createHttpClient({ baseUrl: BASE_URL, session });
 
 export const request = http.request;
+export const logoutPending = session.logoutPending;
 export const logout = http.logout;
 export const restoreSession = http.restoreSession;
 

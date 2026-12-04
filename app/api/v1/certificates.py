@@ -6,6 +6,7 @@ Endpoints for generating and managing blood donation certificates.
 
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Query, Path as ApiPath
 import asyncio
+from uuid import UUID
 
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -14,12 +15,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.database import get_db
 from app.models.blood_request import ResponseDetails
-from app.services.certificate_delivery import certificate_owner, deliver_certificate
+from app.services.mail_outbox import enqueue, wake
+from app.services.certificate_delivery import (
+    certificate_owner,
+    certificate_operation_key,
+    reserve_certificate,
+)
 from app.models.audit import AdminAuditLog
 from app.models.privacy import ErasureFile
 from app.repositories.blood_request import BloodRequestRepository
 from typing import Annotated, Optional
-from pathlib import Path
 
 from app.services.certificate_service import (
     CertificateService, get_certificate_service, read_certificate_bytes, requires_generation_record,
@@ -56,6 +61,9 @@ class CertificateRequest(BaseModel, extra="forbid"):
     )
     location: Optional[SingleLine] = Field(default=None, max_length=200)
     send_email: bool = Field(default=True, description="Send certificate via email")
+    reissue_id: UUID | None = Field(
+        default=None, description="New identifier for an explicit reissue. Reuse on retry."
+    )
 
 
 class CertificateResponse(BaseModel):
@@ -119,28 +127,67 @@ async def generate_certificate(
 
     if not donation_date:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="donation_date is required unless request_id has a recorded donation date",
         )
 
-    file_path = await cert_service.generate_certificate(
+    identity = (donor.id, data.request_id, donation_date, location or "Not specified")
+    if data.reissue_id and not await session.scalar(
+        select(AdminAuditLog.id).where(
+            AdminAuditLog.operation_key == certificate_operation_key(*identity)
+        )
+    ):
+        raise HTTPException(409, "Generate the original certificate before requesting a reissue")
+    admin_id = current_admin.id
+    filename, created = await reserve_certificate(
+        session, cert_service, admin_id, identity, data.reissue_id
+    )
+    if created:
+        # Publish only after the durable reservation. A restart can finish this exact file.
+        await session.commit()
+        donor = await lock_donor(session, data.donor_id)
+        if donor is None:
+            raise HTTPException(404, "Donor not found")
+    if await certificate_owner(session, filename):
+        accepted = await session.scalar(
+            select(AdminAuditLog.id)
+            .where(
+                AdminAuditLog.action == "certificate.accepted", AdminAuditLog.entity_id == filename
+            )
+            .limit(1)
+        )
+        return CertificateResponse(
+            message="Certificate previously generated",
+            filename=filename,
+            file_path=filename,
+            email_sent=accepted is not None,
+        )
+
+    await cert_service.render_reserved(
+        filename,
         donor_name=donor.name,
         donation_date=donation_date,
         blood_group=donor.blood_group,
         location=location or "Not specified",
     )
 
-    filename = Path(file_path).name
     record_admin_action(
-        session, current_admin.id, "certificate.generate", "certificate", filename,
+        session,
+        admin_id,
+        "certificate.generate",
+        "certificate",
+        filename,
         detail=f"donor_id={data.donor_id}",
     )
 
     if data.send_email:
-        background_tasks.add_task(
-            deliver_certificate, email_service, cert_service, async_sessionmaker(session.bind),
-            donor.id, current_admin.id, filename
+        job = await enqueue(
+            session,
+            "certificate",
+            f"cert:{filename}",
+            {"donor": donor.id, "admin": admin_id, "filename": filename},
         )
+        wake(background_tasks, session, job, mail=email_service, cert=cert_service)
 
     return CertificateResponse(
         message=f"Certificate generated for {donor.name}" + (". Email queued." if data.send_email else ""),
@@ -288,17 +335,20 @@ async def send_certificate_email(
         raise HTTPException(404, "Certificate not found for this donor")
 
     file_path = None if await session.get(ErasureFile, filename) else await cert_service.get_certificate(filename)
-    
+
     if not file_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Certificate unavailable",
         )
-    
-    background_tasks.add_task(
-        deliver_certificate, email_service, cert_service, async_sessionmaker(session.bind),
-        donor.id, current_admin.id, filename
+
+    job = await enqueue(
+        session,
+        "certificate",
+        f"cert:{filename}",
+        {"donor": donor.id, "admin": current_admin.id, "filename": filename},
     )
+    wake(background_tasks, session, job, mail=email_service, cert=cert_service)
 
     record_admin_action(
         session, current_admin.id, "certificate.email", "certificate", filename,

@@ -124,7 +124,7 @@ test("frontend API requests match the backend contract snapshot", async (t) => {
 
   const fetch = t.mock.method(globalThis, "fetch", async (url) => new URL(url).pathname.includes("/download/")
     ? new Response("sample image bytes", { headers: { "Content-Type": "image/png" } })
-    : Response.json({}));
+    : Response.json(new URL(url).pathname.endsWith("/logout") ? { message: "Logged out" } : {}));
 
   function checkRequest(name) {
     const { arguments: [url, options] } = fetch.mock.calls.at(-1);

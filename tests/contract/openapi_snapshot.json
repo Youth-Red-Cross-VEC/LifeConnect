@@ -49,7 +49,7 @@
         "query:page_size:optional"
       ],
       "responses": {
-        "200": "PaginatedResponse",
+        "200": "PaginatedResponse_Union_AdminResponse__AdminSummaryResponse__",
         "422": "HTTPValidationError"
       },
       "secured": true
@@ -88,7 +88,7 @@
       "body": null,
       "params": [],
       "responses": {
-        "200": null
+        "200": "DashboardStats"
       },
       "secured": true
     },
@@ -96,7 +96,7 @@
       "body": null,
       "params": [],
       "responses": {
-        "200": null
+        "200": "object"
       },
       "secured": true
     },
@@ -104,7 +104,7 @@
       "body": null,
       "params": [],
       "responses": {
-        "200": null
+        "200": "object"
       },
       "secured": true
     },
@@ -112,7 +112,7 @@
       "body": null,
       "params": [],
       "responses": {
-        "200": null
+        "200": "array<MonthlyRequests>"
       },
       "secured": true
     },
@@ -180,7 +180,7 @@
       "body": null,
       "params": [],
       "responses": {
-        "200": null
+        "200": "RequestStats"
       },
       "secured": true
     },
@@ -229,7 +229,7 @@
         "query:search:optional"
       ],
       "responses": {
-        "200": "PaginatedResponse",
+        "200": "PaginatedResponse_DonorListResponse_",
         "422": "HTTPValidationError"
       },
       "secured": true
@@ -276,7 +276,7 @@
         "query:search:optional"
       ],
       "responses": {
-        "200": "PaginatedResponse",
+        "200": "PaginatedResponse_HospitalResponse_",
         "422": "HTTPValidationError"
       },
       "secured": false
@@ -297,12 +297,14 @@
       "body": null,
       "params": [
         "query:city:optional",
+        "query:order:optional",
         "query:page:optional",
         "query:page_size:optional",
-        "query:search:optional"
+        "query:search:optional",
+        "query:sort:optional"
       ],
       "responses": {
-        "200": "PaginatedResponse",
+        "200": "PaginatedResponse_HospitalResponse_",
         "422": "HTTPValidationError"
       },
       "secured": false
@@ -834,6 +836,7 @@
       "donation_date": "null|string?",
       "donor_id": "string",
       "location": "null|string?",
+      "reissue_id": "null|string?",
       "request_id": "null|string?",
       "send_email": "boolean?"
     },
@@ -842,6 +845,16 @@
       "file_path": "string",
       "filename": "string",
       "message": "string"
+    },
+    "CountSummary": {
+      "active": "integer",
+      "total": "integer"
+    },
+    "DashboardStats": {
+      "donors": "CountSummary",
+      "hospitals": "TotalCount",
+      "requests": "RequestCounts",
+      "requests_by_blood_group": "object"
     },
     "DiseaseDetailsCreate": {
       "description": "null|string?",
@@ -964,10 +977,35 @@
       "password": "string",
       "recaptcha_token": "null|string?"
     },
-    "PaginatedResponse": {
-      "items": "array<None>",
+    "MonthlyRequests": {
+      "count": "integer",
+      "month": "integer",
+      "year": "integer"
+    },
+    "PaginatedResponse_DonorListResponse_": {
+      "items": "array<DonorListResponse>",
+      "next_page": "integer|null?",
       "page": "integer",
       "page_size": "integer",
+      "prev_page": "integer|null?",
+      "total": "integer",
+      "total_pages": "integer"
+    },
+    "PaginatedResponse_HospitalResponse_": {
+      "items": "array<HospitalResponse>",
+      "next_page": "integer|null?",
+      "page": "integer",
+      "page_size": "integer",
+      "prev_page": "integer|null?",
+      "total": "integer",
+      "total_pages": "integer"
+    },
+    "PaginatedResponse_Union_AdminResponse__AdminSummaryResponse__": {
+      "items": "array<AdminResponse|AdminSummaryResponse>",
+      "next_page": "integer|null?",
+      "page": "integer",
+      "page_size": "integer",
+      "prev_page": "integer|null?",
       "total": "integer",
       "total_pages": "integer"
     },
@@ -1035,12 +1073,28 @@
       "user_query": "null|string",
       "user_query_date": "null|string"
     },
+    "RequestCounts": {
+      "closed": "integer",
+      "declined": "integer",
+      "expired": "integer",
+      "ongoing": "integer",
+      "pending": "integer",
+      "total": "integer"
+    },
+    "RequestStats": {
+      "by_blood_group": "object",
+      "by_status": "object",
+      "total": "integer"
+    },
     "TokenResponse": {
       "access_token": "string",
       "token_type": "string?",
       "user_id": "string",
       "user_type": "string",
       "username": "string"
+    },
+    "TotalCount": {
+      "total": "integer"
     },
     "ValidationError": {
       "ctx": "object?",

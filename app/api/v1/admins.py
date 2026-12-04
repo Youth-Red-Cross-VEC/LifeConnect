@@ -33,9 +33,14 @@ from app.utils.emails import normalize_email
 from app.utils.id_generator import generate_prefixed_id
 from app.api.auth.deps import get_current_admin, require_super_admin
 from app.services.audit_service import record_admin_action
+from app.services.mail_outbox import dispatch, queue_otp
+from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.services.otp_service import (
-    PURPOSE_ADMIN_INVITE, generate_otp, store_otp, verify_otp,
-    failed_confirmation_count, record_failed_confirmation, clear_failed_confirmations,
+    PURPOSE_ADMIN_INVITE,
+    verify_otp,
+    failed_confirmation_count,
+    record_failed_confirmation,
+    clear_failed_confirmations,
 )
 from app.core.rate_limiter import enforce_account_limit, limiter
 from app.services.refresh_session_service import revoke_all_for_user
@@ -114,16 +119,10 @@ async def invite_admin(
     """
     await enforce_account_limit(request, data.email, get_settings().ACCOUNT_CODE_SEND_RATE_LIMIT)
     from app.services.email_service import get_email_service
-    otp = generate_otp()
-    await store_otp(session, data.email, otp, PURPOSE_ADMIN_INVITE)
-
-    email_svc = get_email_service()
-    sent = await email_svc.send_otp_email(
-        email=data.email,
-        otp=otp,
-        name="New Admin",
-        purpose="admin_invite",
-    )
+    record_admin_action(session, current_admin.id, "admin.invite", "admin_invite")
+    job = await queue_otp(session, data.email, PURPOSE_ADMIN_INVITE)
+    await session.commit()
+    sent = await dispatch(async_sessionmaker(session.bind), job, mail=get_email_service())
     if not sent:
         # Do not report success when the invite never left the server: the invitee would wait for a
         # code that is not coming. A retry issues a new code.
@@ -131,7 +130,6 @@ async def invite_admin(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Could not send the invite email; please try again later",
         )
-    record_admin_action(session, current_admin.id, "admin.invite", "admin_invite")
     return {"message": f"Invite OTP sent to {data.email}. Use the most recent code."}
 
 
@@ -172,29 +170,29 @@ async def register_admin(
     await clear_failed_confirmations(session, data.email, PURPOSE_ADMIN_INVITE)
 
     repo = AdminRepository(session)
-    
+
     # Check for duplicate email
     if await repo.exists_by_email(data.email):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Admin with this email already exists",
         )
-    
+
     # Check for duplicate registration number
     if await repo.exists_by_registration_number(data.vec_registration_number):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Admin with this registration number already exists",
         )
-    
+
     # Generate IDs
     admin_id = generate_prefixed_id("ADM")
     auth_id = generate_prefixed_id("AUTHADM")
-    
+
     # Hash password with the shared direct-bcrypt utility off the event loop.
     from app.api.auth.utils import hash_password_async
     hashed_password = await hash_password_async(data.password)
-    
+
     # Create admin
     admin = AdminDetails(
         id=admin_id,
@@ -211,7 +209,7 @@ async def register_admin(
         approved_donation_count=0,
         closed_requests_count=0,
     )
-    
+
     try:
         await repo.create(admin)
     except IntegrityError:
@@ -221,7 +219,7 @@ async def register_admin(
             detail="Admin with this email or registration number already exists",
         ) from None
     record_admin_action(session, admin_id, "admin.register", "admin", admin_id)
-    
+
     return admin
 
 
@@ -229,9 +227,10 @@ async def register_admin(
 # Admin Profile & CRUD
 # =======================
 
+
 @router.get(
     "/",
-    response_model=PaginatedResponse,
+    response_model=PaginatedResponse[AdminResponse | AdminSummaryResponse],
     summary="List all admins",
 )
 async def list_admins(
@@ -244,19 +243,18 @@ async def list_admins(
     """Get paginated list of all admins."""
     repo = AdminRepository(session)
     offset = (page - 1) * page_size
-    
+
     admins, total = await repo.get_all(
         offset=offset,
         limit=page_size,
         active_only=active_only,
     )
-    
-    return PaginatedResponse(
+
+    return PaginatedResponse.create(
         items=[_admin_view(a, current_admin) for a in admins],
         total=total,
         page=page,
         page_size=page_size,
-        total_pages=(total + page_size - 1) // page_size,
     )
 
 

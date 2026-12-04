@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.refresh_session import RefreshSession
@@ -28,6 +28,20 @@ async def issue_refresh_token(session: AsyncSession, token_data: dict) -> tuple[
     return token, jti
 
 
+async def access_session_is_live(session: AsyncSession, jti: str, user_id: str, role: str) -> bool:
+    """An access token follows its refresh token through normal rotation until logout."""
+    rows = select(
+        RefreshSession.jti,
+        RefreshSession.replaced_by,
+        RefreshSession.revoked_at,
+        RefreshSession.expires_at,
+    ).where(RefreshSession.user_id == user_id, RefreshSession.role == role)
+    chain = rows.where(RefreshSession.jti == jti).cte(recursive=True)
+    chain = chain.union(rows.join(chain, RefreshSession.jti == chain.c.replaced_by))
+    live = select(chain.c.jti).where(chain.c.revoked_at.is_(None), chain.c.expires_at > utcnow())
+    return bool(await session.scalar(select(live.exists())))
+
+
 async def revoke_chain(session: AsyncSession, jti: Optional[str]) -> None:
     """Revoke a session and every token that was rotated out of it."""
     now = utcnow()
@@ -46,8 +60,8 @@ async def revoke_chain(session: AsyncSession, jti: Optional[str]) -> None:
 async def revoke_all_for_user(session: AsyncSession, user_id: str, role: str) -> None:
     """Revoke every live refresh session of one account (password reset, deactivation).
 
-    Access tokens already issued stay valid until they expire (ACCESS_TOKEN_EXPIRE_MINUTES),
-    except that get_current_user rejects deactivated accounts immediately.
+    Session-bound access tokens are rejected immediately. Legacy access tokens retain
+    their expiry and account-version checks during the approved compatibility rollout.
     """
     await session.execute(
         update(RefreshSession)
@@ -68,10 +82,15 @@ async def claim_session(session: AsyncSession, jti: str) -> bool:
     a second request holding the same token matches zero rows, even if it read the row as live before
     the first request committed.
     """
+    now = utcnow()
     result = await session.execute(
         update(RefreshSession)
-        .where(RefreshSession.jti == jti, RefreshSession.revoked_at.is_(None))
-        .values(revoked_at=utcnow())
+        .where(
+            RefreshSession.jti == jti,
+            RefreshSession.revoked_at.is_(None),
+            RefreshSession.expires_at > now,
+        )
+        .values(revoked_at=now)
         .execution_options(synchronize_session=False)
     )
     return result.rowcount == 1

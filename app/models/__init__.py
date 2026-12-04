@@ -1,5 +1,6 @@
 # Models package - All SQLAlchemy models
 
+from app.models.mail_delivery import MailDelivery
 from app.models.base import Base, TimestampMixin
 from app.models.donor import (
     DonorDetail,
@@ -19,6 +20,7 @@ from app.models.audit import AdminAuditLog
 from app.models.privacy import ErasureFile, ErasureRequest
 
 __all__ = [
+    "MailDelivery",
     # Base
     "Base",
     "TimestampMixin",
